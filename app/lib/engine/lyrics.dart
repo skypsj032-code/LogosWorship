@@ -421,6 +421,7 @@ class Lyrics {
         tr(
           'Falta el modelo de voz ($lyricsModelFile)',
           'Missing speech model ($lyricsModelFile)',
+          '음성 인식 모델이 없어요 ($lyricsModelFile)',
         ),
       );
     }

@@ -37,10 +37,11 @@ abstract final class Export {
       return tr(
         'Falta espacio: libera unos ${(need - free) ~/ (1 << 20) + 1} MB',
         'Not enough space: free about ${(need - free) ~/ (1 << 20) + 1} MB',
+        '공간이 부족해요: 약 ${(need - free) ~/ (1 << 20) + 1} MB를 비워 주세요',
       );
     }
     final uri = await _platform.invokeMethod<String>('createDocument', {
-      'name': tr('$title - mezcla.wav', '$title - mix.wav'),
+      'name': tr('$title - mezcla.wav', '$title - mix.wav', '$title - 믹스.wav'),
     });
     if (uri == null) return null;
     final temp = File('$filesDir/export-mezcla.wav');
@@ -48,14 +49,18 @@ abstract final class Export {
     try {
       final error = await _render(stemsDir, gains, tempo, pitch, temp.path);
       if (error != null) {
-        return tr('No se pudo exportar: $error', 'Couldn\'t export: $error');
+        return tr(
+          'No se pudo exportar: $error',
+          'Couldn\'t export: $error',
+          '내보내지 못했어요: $error',
+        );
       }
       await _platform.invokeMethod<void>('copyToUri', {
         'path': temp.path,
         'uri': uri,
       });
       saved = true;
-      return tr('Mezcla guardada', 'Mix saved');
+      return tr('Mezcla guardada', 'Mix saved', '믹스 저장됨');
     } finally {
       if (!saved) {
         await _platform.invokeMethod<void>('deleteDocument', {'uri': uri});
@@ -84,7 +89,9 @@ abstract final class Export {
           {'path': '$stemsDir/${s.name}.wav', 'name': stemFileName(title, s)},
       ],
     });
-    return n == null ? null : tr('$n pistas guardadas', '$n stems saved');
+    return n == null
+        ? null
+        : tr('$n pistas guardadas', '$n stems saved', '$n개 트랙 저장됨');
   });
 
   static Future<String?> _run(Future<String?> Function() task) async {
@@ -92,6 +99,7 @@ abstract final class Export {
       return tr(
         'Ya hay una exportación en marcha',
         'An export is already running',
+        '이미 내보내기가 진행 중이에요',
       );
     }
     busy.value = true;
@@ -101,11 +109,13 @@ abstract final class Export {
       return tr(
         'No se pudo exportar: ${e.message}',
         'Couldn\'t export: ${e.message}',
+        '내보내지 못했어요: ${e.message}',
       );
     } on FileSystemException catch (e) {
       return tr(
         'No se pudo exportar: ${e.message}',
         'Couldn\'t export: ${e.message}',
+        '내보내지 못했어요: ${e.message}',
       );
     } finally {
       busy.value = false;

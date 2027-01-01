@@ -12,9 +12,9 @@ enum AppThemeMode {
   system;
 
   String get label => switch (this) {
-    dark => tr('Oscuro', 'Dark'),
-    light => tr('Claro', 'Light'),
-    system => tr('Sistema', 'System'),
+    dark => tr('Oscuro', 'Dark', '어둡게'),
+    light => tr('Claro', 'Light', '밝게'),
+    system => tr('Sistema', 'System', '시스템'),
   };
 }
 

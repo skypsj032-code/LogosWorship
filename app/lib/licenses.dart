@@ -15,6 +15,7 @@ const _mit =
 String _src(String url) => tr(
   'Código fuente y texto completo de la licencia: $url',
   'Source code and full license text: $url',
+  '소스 코드와 라이선스 전문: $url',
 );
 
 /// Avisos de los componentes nativos y de los modelos, que Flutter no ve por sí solo.
@@ -26,6 +27,7 @@ void registerNativeLicenses() {
         tr(
           'HTDemucs / Demucs (Meta) · modelo de separación',
           'HTDemucs / Demucs (Meta) · separation model',
+          'HTDemucs / Demucs (Meta) · 트랙 분리 모델',
         ),
         'MIT License.\n\n$_mit\n\n'
             'https://github.com/facebookresearch/demucs',
@@ -34,6 +36,7 @@ void registerNativeLicenses() {
         tr(
           'Beat This! (CPJKU, JKU Linz) · pulsos y compases',
           'Beat This! (CPJKU, JKU Linz) · beats and bars',
+          'Beat This! (CPJKU, JKU Linz) · 박자와 마디',
         ),
         'MIT License.\n\n$_mit\n\nhttps://github.com/CPJKU/beat_this',
       ),
@@ -45,29 +48,39 @@ void registerNativeLicenses() {
         tr(
           'whisper.cpp / ggml y modelo Whisper (OpenAI) · letra',
           'whisper.cpp / ggml and Whisper model (OpenAI) · lyrics',
+          'whisper.cpp / ggml 및 Whisper 모델 (OpenAI) · 가사',
         ),
         'MIT License.\n\n$_mit\n\n'
             'https://github.com/ggml-org/whisper.cpp\nhttps://github.com/openai/whisper',
       ),
       (
-        tr('SoundTouch · tempo y tono', 'SoundTouch · tempo and pitch'),
+        tr(
+          'SoundTouch · tempo y tono',
+          'SoundTouch · tempo and pitch',
+          'SoundTouch · 속도와 키',
+        ),
         tr(
           'GNU Lesser General Public License v2.1. Enlazado de forma estática; '
-              'Stemo es GPL-3.0 y publica todo su código, de modo que puede recompilarse con otra '
+              'LogosWorship es GPL-3.0 y publica todo su código, de modo que puede recompilarse con otra '
               'versión de SoundTouch.\n\n${_src('https://codeberg.org/soundtouch/soundtouch')}',
-          'GNU Lesser General Public License v2.1. Statically linked; Stemo is GPL-3.0 and publishes all its code, so it can be rebuilt with another version of SoundTouch.\n\n${_src('https://codeberg.org/soundtouch/soundtouch')}',
+          'GNU Lesser General Public License v2.1. Statically linked; LogosWorship is GPL-3.0 and publishes all its code, so it can be rebuilt with another version of SoundTouch.\n\n${_src('https://codeberg.org/soundtouch/soundtouch')}',
+          'GNU Lesser General Public License v2.1. 정적 링크됨. LogosWorship은 GPL-3.0이며 모든 소스를 공개하므로 다른 버전의 SoundTouch로 다시 빌드할 수 있어요.\n\n${_src('https://codeberg.org/soundtouch/soundtouch')}',
         ),
       ),
       (
         tr(
           'Chordino / NNLS-Chroma (Matthias Mauch, QMUL) · acordes',
           'Chordino / NNLS-Chroma (Matthias Mauch, QMUL) · chords',
+          'Chordino / NNLS-Chroma (Matthias Mauch, QMUL) · 코드',
         ),
         tr(
           'GNU General Public License v2 o posterior.\n\n'
               '${_src('https://github.com/c4dm/nnls-chroma')}\n'
-              'Parche aplicado: engine/tools/patches/nnls-chroma-sin-boost.patch en el repositorio de Stemo.',
-          'GNU General Public License v2 or later.\n\n${_src('https://github.com/c4dm/nnls-chroma')}\nPatch applied: engine/tools/patches/nnls-chroma-sin-boost.patch in the Stemo repository.',
+              'Parche aplicado: engine/tools/patches/nnls-chroma-sin-boost.patch en el repositorio de LogosWorship.',
+          'GNU General Public License v2 or later.\n\n${_src('https://github.com/c4dm/nnls-chroma')}\nPatch applied: engine/tools/patches/nnls-chroma-sin-boost.patch in the LogosWorship repository.',
+          'GNU General Public License v2 또는 그 이후.\n\n'
+              '${_src('https://github.com/c4dm/nnls-chroma')}\n'
+              '적용한 패치: LogosWorship 저장소의 engine/tools/patches/nnls-chroma-sin-boost.patch',
         ),
       ),
       (
@@ -77,6 +90,7 @@ void registerNativeLicenses() {
               'Chris Cannam para promocionar esta aplicación.\n\n'
               'https://github.com/vamp-plugins/vamp-plugin-sdk',
           'MIT-style license with QMUL\'s own notice; the names of QMUL and Chris Cannam are not used to promote this app.\n\nhttps://github.com/vamp-plugins/vamp-plugin-sdk',
+          'QMUL 자체 고지가 붙은 MIT 형식 라이선스. QMUL과 Chris Cannam의 이름은 이 앱을 홍보하는 데 쓰지 않습니다.\n\nhttps://github.com/vamp-plugins/vamp-plugin-sdk',
         ),
       ),
     ];

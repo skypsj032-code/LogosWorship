@@ -17,6 +17,8 @@ class ModelSpec {
     required String what,
     this.whatEn,
     this.titleEn,
+    this.whatKo,
+    this.titleKo,
     required this.bytes,
     required this.sha256,
     required this.url,
@@ -28,8 +30,9 @@ class ModelSpec {
   final String file, sha256, url;
   final String titleEs, whatEs;
   final String? titleEn, whatEn;
-  String get title => tr(titleEs, titleEn ?? titleEs);
-  String get what => tr(whatEs, whatEn ?? whatEs);
+  final String? titleKo, whatKo;
+  String get title => tr(titleEs, titleEn ?? titleEs, titleKo ?? titleEn);
+  String get what => tr(whatEs, whatEn ?? whatEs, whatKo ?? whatEn);
 
   /// Segunda fuente por si la principal falla (mismo archivo, misma huella).
   final String? mirror;
@@ -53,6 +56,7 @@ const kModels = [
     title: 'HTDemucs',
     what: 'Separar · Normal y Completo',
     whatEn: 'Separate · Normal and Full',
+    whatKo: '트랙 분리 · 보통/전체',
     bytes: 93049488,
     sha256: '9f130ca69857a2b2158b79a0fc83474735ef63ca373086c5cbac9f2b06be5ad0',
     url: '$_release/htdemucs_fp16w.ort',
@@ -64,6 +68,7 @@ const kModels = [
     title: 'Beat This!',
     what: 'Pulsos, compases y metrónomo',
     whatEn: 'Beats, bars and metronome',
+    whatKo: '박자, 마디와 메트로놈',
     bytes: 43332488,
     sha256: '9166dc1685b3d5f1620429c5a92d4bb7be198bdd26801b929b403277b92399fc',
     url: '$_release/beat_this_final0_fp16w.ort',
@@ -74,8 +79,10 @@ const kModels = [
     file: 'htdemucs_6s_fp16w.ort',
     title: 'HTDemucs 6 pistas',
     titleEn: 'HTDemucs 6 stems',
+    titleKo: 'HTDemucs 6트랙',
     what: 'Completo · guitarra y piano',
     whatEn: 'Full · guitar and piano',
+    whatKo: '전체 · 기타와 피아노',
     bytes: 62437856,
     sha256: '5b8b99b1f0193a2c50132e0f45101f5494a6934863bdacbc75d4cedc3eb7820a',
     url: '$_release/htdemucs_6s_fp16w.ort',
@@ -86,6 +93,7 @@ const kModels = [
     title: 'Whisper small',
     what: 'Letra de las canciones',
     whatEn: 'Song lyrics',
+    whatKo: '곡 가사',
     bytes: 190085487,
     sha256: 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb',
     url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
@@ -94,8 +102,10 @@ const kModels = [
     file: 'htdemucs_int8_matmul.ort',
     title: 'HTDemucs reducido',
     titleEn: 'HTDemucs small',
+    titleKo: 'HTDemucs 경량',
     what: 'Separar · Rápida',
     whatEn: 'Separate · Fast',
+    whatKo: '트랙 분리 · 빠름',
     bytes: 82575872,
     sha256: 'b85f1927668b81da543cf29523ffbf2f8a04a80d45ba612b5ec22aa5a981b26a',
     url: '$_release/htdemucs_int8_matmul.ort',
@@ -186,6 +196,7 @@ class ModelStore {
             tr(
               'El servidor respondió ${res.statusCode}',
               'The server replied ${res.statusCode}',
+              '서버가 ${res.statusCode} 응답을 보냈어요',
             ),
           );
         }
@@ -215,6 +226,7 @@ class ModelStore {
           tr(
             'La descarga se cortó; vuelve a intentarlo para seguir donde quedó',
             'The download was interrupted; try again to resume',
+            '다운로드가 중단됐어요. 다시 시도하면 이어서 받아요',
           ),
         );
       }
@@ -227,6 +239,7 @@ class ModelStore {
           tr(
             'El archivo no coincide con la huella esperada; se descartó',
             'The file doesn\'t match the expected hash; it was discarded',
+            '파일이 예상 지문과 달라서 버렸어요',
           ),
         );
       }
@@ -234,13 +247,18 @@ class ModelStore {
       return true;
     } on SocketException catch (e) {
       throw ModelDownloadException(
-        tr('Sin conexión (${e.message})', 'No connection (${e.message})'),
+        tr(
+          'Sin conexión (${e.message})',
+          'No connection (${e.message})',
+          '연결 안 됨 (${e.message})',
+        ),
       );
     } on TimeoutException {
       throw ModelDownloadException(
         tr(
           'La conexión no responde; vuelve a intentarlo',
           'The connection isn\'t responding; try again',
+          '연결이 응답하지 않아요. 다시 시도해 주세요',
         ),
       );
     } on HandshakeException {
@@ -248,6 +266,7 @@ class ModelStore {
         tr(
           'No se pudo abrir una conexión segura',
           'Couldn\'t open a secure connection',
+          '보안 연결을 열지 못했어요',
         ),
       );
     } on FileSystemException catch (e) {
@@ -257,10 +276,12 @@ class ModelStore {
             ? tr(
                 'No queda espacio en el teléfono; libera algo y reintenta',
                 'No space left on the phone; free some and retry',
+                '휴대폰에 공간이 없어요. 조금 비우고 다시 시도해 주세요',
               )
             : tr(
                 'No se pudo guardar el modelo (${e.message})',
                 'Couldn\'t save the model (${e.message})',
+                '모델을 저장하지 못했어요 (${e.message})',
               ),
       );
     } finally {

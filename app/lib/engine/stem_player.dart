@@ -39,7 +39,8 @@ class Stem {
   /// Clic o guía: nunca debe ir al público.
   bool get isCue => _label != null && _cue.hasMatch(_label);
   static final _cue = RegExp(
-    r'(^|[^a-záéíóúñ])(click|clic|claqueta|metr[oó]nomo|metronome|metro|gu[ií]a|guide|cues?)'
+    r'(^|[^a-záéíóúñ])(click|clic|claqueta|metr[oó]nomo|metronome|metro|gu[ií]a|guide|cues?'
+    r'|count[ -]?in|countin|contador|클릭|메트로놈|가이드|카운트)'
     r'($|[^a-záéíóúñ])',
     caseSensitive: false,
   );
@@ -47,12 +48,12 @@ class Stem {
   String get label =>
       _label ??
       switch (name) {
-        'drums' => tr('Batería', 'Drums'),
-        'bass' => tr('Bajo', 'Bass'),
-        'other' => tr('Otros', 'Other'),
-        'vocals' => tr('Voz', 'Vocals'),
-        'guitar' => tr('Guitarra', 'Guitar'),
-        _ => tr('Piano', 'Piano'),
+        'drums' => tr('Batería', 'Drums', '드럼'),
+        'bass' => tr('Bajo', 'Bass', '베이스'),
+        'other' => tr('Otros', 'Other', '그 외 악기'),
+        'vocals' => tr('Voz', 'Vocals', '보컬'),
+        'guitar' => tr('Guitarra', 'Guitar', '기타'),
+        _ => tr('Piano', 'Piano', '피아노'),
       };
 
   @override
@@ -84,7 +85,7 @@ class StemPlayer {
           i,
           i < labels.length
               ? '${labels[i]}'
-              : tr('Pista ${i + 1}', 'Track ${i + 1}'),
+              : tr('Pista ${i + 1}', 'Track ${i + 1}', '트랙 ${i + 1}'),
         ),
     ];
   }
