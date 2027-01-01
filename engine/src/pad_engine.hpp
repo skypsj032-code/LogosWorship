@@ -11,10 +11,10 @@
 //     - fade-out de 4 s con la curva de liberación del original (k = 4.5),
 //     - coro de 3 delays, reverberación de sala oscura, compresor.
 //
-// ESTADO: preparado pero SIN COMPILAR ni verificar. En el entorno de este cambio no había
-// compilador C++ ni NDK. Solo se compila con -DOPENSTEMS_ENABLE_WORSHIP_PAD=ON (ver
-// engine/CMakeLists.txt y docs/WORSHIP_PAD.md). Mixer todavía NO lo llama: falta la API C
-// (os_player_set_pad_*) y el bus independiente en Mixer (siguiente paso).
+// ESTADO: conectado a Mixer (bus propio, ver mixer.cpp) y a la API C (os_player_*_pad_*),
+// pero todavía SIN COMPILAR ni verificar: en el entorno de este cambio no había compilador C++
+// ni NDK. Solo se compila con -DOPENSTEMS_ENABLE_WORSHIP_PAD=ON (ver engine/CMakeLists.txt y
+// docs/WORSHIP_PAD.md); con OFF quedan estubs no-op en Mixer y en la API C.
 //
 // Reglas del hilo de audio: render() no reserva memoria ni toma candados. Los métodos de
 // control solo escriben atómicos; prepare() reserva todo y se llama antes de abrir el audio.
@@ -45,11 +45,18 @@ class WorshipPadEngine {
   void setEnabled(bool on);
   void setKey(int key);  // 0..11
   void setParams(float tone01, float motion01, float volume01);
+  // Últimos valores pedidos (para cambiar uno solo sin pisar los otros dos).
+  float tone() const { return tone_req_.load(std::memory_order_relaxed); }
+  float motion() const { return motion_req_.load(std::memory_order_relaxed); }
+  float volume() const { return volume_req_.load(std::memory_order_relaxed); }
   void setKeepOnStop(bool keep);
   void setFadeOutSec(float sec);
   void setCrossfadeSec(float sec);
   void onTransportPlay();   // la canción arranca
   void onTransportStop();   // pausa/ment: mantiene (keep) o hace fade-out
+  // ¿Está sonando o desvaneciéndose? Lo actualiza render() (hilo de audio). Sirve para saber
+  // si la salida de audio debe seguir abierta tras pausar (Keep Pad / fade-out en curso).
+  bool active() const { return active_.load(std::memory_order_relaxed) != 0; }
 
   // --- Audio ---
   // Fuera del hilo de audio: dimensiona búferes y calienta la tabla.
@@ -125,6 +132,7 @@ class WorshipPadEngine {
   void render_layer(Layer& l, double gain, double& l_out, double& r_out);
 
   // --- Atómicos de control ---
+  std::atomic<int> active_{0};
   std::atomic<unsigned> enabled_seq_{0};
   std::atomic<int> enabled_val_{0};
   std::atomic<unsigned> transport_seq_{0};

@@ -83,6 +83,30 @@ int main() {
   pad.setKey(99);  // fuera de rango: se ignora
   check(energy(pad, 0.1) >= 0.0, "parámetros extremos");
 
+  // active(): si queda algo por sonar (la salida de audio debe seguir abierta tras pausar).
+  check(pad.active(), "encendido y sonando: active() = true");
+  pad.setKeepOnStop(false);
+  pad.setEnabled(false);
+  energy(pad, 4.5);
+  check(!pad.active(), "apagado tras el fade-out: active() = false");
+  check(energy(pad, 0.1) == 0.0, "apagado: silencio");
+  pad.setEnabled(true);
+  energy(pad, 0.2);
+  check(pad.active(), "vuelto a encender: active() = true");
+  pad.onTransportStop();
+  energy(pad, 2.0);
+  check(pad.active(), "a mitad del fade-out: active() = true");
+  energy(pad, 2.5);
+  check(!pad.active(), "terminado el fade-out: active() = false");
+  pad.setKeepOnStop(true);
+  pad.setEnabled(true);
+  energy(pad, 0.2);
+  pad.onTransportStop();
+  energy(pad, 1.0);
+  check(pad.active(), "Keep Pad: al parar sigue activo");
+  pad.reset();
+  check(!pad.active() && energy(pad, 0.1) == 0.0, "reset(): silencio inmediato");
+
   if (fails == 0) std::printf("pad_engine: OK\n");
   return fails == 0 ? 0 : 1;
 }

@@ -185,6 +185,7 @@ void WorshipPadEngine::reset() {
   phase_ = Phase::kOff;
   progress_ = 0.0;
   held_ = false;
+  active_.store(0, std::memory_order_relaxed);
   comp_env_ = 0.0;
   std::fill(chorus_l_.begin(), chorus_l_.end(), 0.0f);
   std::fill(chorus_r_.begin(), chorus_r_.end(), 0.0f);
@@ -477,6 +478,9 @@ void WorshipPadEngine::render_layer(Layer& l, double gain, double& l_out, double
 void WorshipPadEngine::render(float* out, int frames) {
   if (!prepared_ || !out || frames <= 0) return;
   apply_requests();
+  // Estado visible para el hilo de control (Mixer::padActive): ¿queda algo por sonar?
+  active_.store(phase_ != Phase::kOff || cur_.alive || old_.alive ? 1 : 0,
+                std::memory_order_relaxed);
 
   // Suavizado de Tone/Motion/Volume (constante 80 ms, como setTargetAtTime(0.08)).
   // k es el coeficiente de UNA muestra: se aplica en cada cuadro del bucle. Aplicarlo una
@@ -670,6 +674,9 @@ void WorshipPadEngine::render(float* out, int frames) {
     out[2 * i] += float(out_l);
     out[2 * i + 1] += float(out_r);
   }
+  // Si el fade-out terminó dentro de este bloque, active() ya lo refleja.
+  active_.store(phase_ != Phase::kOff || cur_.alive || old_.alive ? 1 : 0,
+                std::memory_order_relaxed);
 }
 
 }  // namespace openstems

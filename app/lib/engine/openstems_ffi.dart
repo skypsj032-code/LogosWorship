@@ -304,9 +304,20 @@ class OpenStemsLib {
           >('os_mix_export');
 
   /// libopenstems.so va en jniLibs y arrastra libonnxruntime.so (misma carpeta).
-  static OpenStemsLib load() =>
-      _instance ??= OpenStemsLib._(DynamicLibrary.open('libopenstems.so'));
+  static OpenStemsLib load() {
+    _instance ??= OpenStemsLib._(_lib = DynamicLibrary.open('libopenstems.so'));
+    return _instance!;
+  }
+
   static OpenStemsLib? _instance;
+  static DynamicLibrary? _lib;
+
+  /// 이미 열린 libopenstems.so. Los símbolos opcionales (como el pad de adoración) se buscan
+  /// aparte con [PadSymbols.lookup]; si no están, la librería sigue cargando igual.
+  static DynamicLibrary get library {
+    load();
+    return _lib!;
+  }
 
   final Pointer<Utf8> Function() version;
 

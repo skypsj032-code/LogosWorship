@@ -24,9 +24,10 @@ option(OPENSTEMS_BUILD_TESTS "Compilar las pruebas" ON)
 option(USE_SIGNALSMITH_STRETCH "Usar signalsmith-stretch (MIT) en vez de SoundTouch" OFF)
 
 # 2단계 나머지: sintetizador del pad de adoración (pad_engine.cpp, GPL-3.0, porte de string-pads).
-# OFF por defecto: no cambia la compilación actual. La rama ON está SIN compilar (no había
-# compilador/NDK en el entorno): ver docs/WORSHIP_PAD.md.
-option(OPENSTEMS_ENABLE_WORSHIP_PAD "Compilar el motor del pad de adoración (en preparación)" OFF)
+# OFF por defecto: no cambia la compilación actual (Mixer y la API C quedan con estubs no-op).
+# La rama ON (Mixer + pad_engine) está SIN compilar (no había compilador/NDK en el entorno):
+# ver docs/WORSHIP_PAD.md.
+option(OPENSTEMS_ENABLE_WORSHIP_PAD "Compilar el motor del pad de adoración" OFF)
 
 # ONNX Runtime precompilado (bash tools/fetch_ort.sh).
 #   escritorio: third_party/ort-linux   (include/, lib/)
@@ -157,12 +158,18 @@ endif()
 set_target_properties(openstems_audio PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(openstems_audio PRIVATE -Wall -Wextra)
 if(OPENSTEMS_ENABLE_WORSHIP_PAD)
-  # Pad de adoración: por ahora solo compila la biblioteca y su prueba; Mixer todavía no la llama.
+  # Pad de adoración: Mixer lo lleva como bus propio (src/mixer.cpp) y la API C expone
+  # os_player_*_pad_*. Con OFF (por defecto) no se compila este archivo y Mixer/API C quedan
+  # como estubs no-op (mismos símbolos).
   add_library(openstems_pad STATIC src/pad_engine.cpp)
   target_include_directories(openstems_pad PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(openstems_pad PUBLIC OPENSTEMS_ENABLE_WORSHIP_PAD=1)
   set_target_properties(openstems_pad PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_compile_options(openstems_pad PRIVATE -Wall -Wextra)
   target_link_libraries(openstems_audio PUBLIC openstems_pad)
+  # PUBLIC: mixer.h cambia de miembro (pad_) según el flag; todos los que incluyen mixer.h
+  # (openstems_audio, openstems, tests) tienen que ver el mismo flag.
+  target_compile_definitions(openstems_audio PUBLIC OPENSTEMS_ENABLE_WORSHIP_PAD=1)
 endif()
 if(ANDROID)
   target_sources(openstems_audio PRIVATE src/decode_android.cpp)

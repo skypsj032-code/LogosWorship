@@ -12,6 +12,9 @@
 #include <thread>
 
 #include "stretch_adapter.hpp"
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+#include "pad_engine.hpp"  // bus del pad de adoración (misma carpeta src/)
+#endif
 
 namespace openstems {
 
@@ -42,6 +45,9 @@ float approach(float cur, float target, float step) {
 }  // namespace
 
 Mixer::Mixer() : stretch_(std::make_unique<Stretcher>()) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  pad_ = std::make_unique<WorshipPadEngine>();  // constructor: prepara búferes fuera del hilo de audio
+#endif
   stretch_->setSampleRate(kRate);
   stretch_->setChannels(2);
   // Calienta los búferes internos (que no reserve memoria en el hilo de audio la primera vez).
@@ -134,11 +140,12 @@ void Mixer::play() {
   const int64_t b = loop_b_.load(), a = loop_a_.load();
   if (pos_.load() >= (b > a ? b : len_)) seek(b > a ? a : 0);
   state_ = kPlaying;
+  padTransportPlay();  // el pad vuelve (si está encendido) o se suelta el Keep Pad
 }
 
 void Mixer::pause() {
   int expected = kPlaying;
-  state_.compare_exchange_strong(expected, kFadingOut);
+  if (state_.compare_exchange_strong(expected, kFadingOut)) padTransportStop();
 }
 
 void Mixer::stop_now() { state_ = kStopped; }
@@ -372,7 +379,127 @@ void Mixer::render(float* out, int frames) {
   const int64_t p0 = pos_.load();
   render_music(out, frames);
   render_clicks(out, frames, p0, pos_.load());
+  render_pad(out, frames);  // bus propio: suena aunque la canción esté parada (Keep Pad)
 }
+
+// Suma el pad al final: no pasa por el estirador (siempre afinado) ni por las ganancias, mute
+// o solo de las pistas. Con la salida dividida, como el clic, solo va a la izquierda
+// (auriculares); el público (derecha, en mono) no lo recibe (docs/WORSHIP_PAD.md).
+void Mixer::render_pad(float* out, int frames) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (!pad_) return;
+  constexpr int kPadChunk = 512;
+  float tmp[2 * kPadChunk];
+  const bool split = split_req_.load(std::memory_order_relaxed);
+  for (int done = 0; done < frames;) {
+    const int n = std::min(kPadChunk, frames - done);
+    std::fill(tmp, tmp + 2 * n, 0.0f);
+    pad_->render(tmp, n);
+    float peak = 0.0f;
+    for (int i = 0; i < 2 * n; ++i) peak = std::max(peak, std::fabs(tmp[i]));
+    if (peak > 0.0f) {
+      for (int i = 0; i < n; ++i) {
+        float* o = out + 2 * (done + i);
+        if (split) {
+          o[0] = std::clamp(o[0] + 0.5f * (tmp[2 * i] + tmp[2 * i + 1]), -1.0f, 1.0f);
+        } else {
+          o[0] = std::clamp(o[0] + tmp[2 * i], -1.0f, 1.0f);
+          o[1] = std::clamp(o[1] + tmp[2 * i + 1], -1.0f, 1.0f);
+        }
+      }
+    }
+    done += n;
+  }
+#else
+  (void)out;
+  (void)frames;
+#endif
+}
+
+bool Mixer::padActive() const {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  return pad_ && pad_->active();
+#else
+  return false;
+#endif
+}
+
+void Mixer::padTransportPlay() {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->onTransportPlay();
+#endif
+}
+
+void Mixer::padTransportStop() {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->onTransportStop();
+#endif
+}
+
+void Mixer::setPadEnabled(bool on) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->setEnabled(on);
+#else
+  (void)on;
+#endif
+}
+
+void Mixer::setPadKey(int key) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->setKey(key);
+#else
+  (void)key;
+#endif
+}
+
+void Mixer::setPadTone(float tone01) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->setParams(tone01, pad_->tone(), pad_->motion(), pad_->volume());
+#else
+  (void)tone01;
+#endif
+}
+
+void Mixer::setPadMotion(float motion01) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->setParams(pad_->tone(), motion01, pad_->volume());
+#else
+  (void)motion01;
+#endif
+}
+
+void Mixer::setPadVolume(float volume01) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->setParams(pad_->tone(), pad_->motion(), volume01);
+#else
+  (void)volume01;
+#endif
+}
+
+void Mixer::setPadKeepOnStop(bool keep) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->setKeepOnStop(keep);
+#else
+  (void)keep;
+#endif
+}
+
+void Mixer::setPadFadeOutSec(float sec) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->setFadeOutSec(sec);
+#else
+  (void)sec;
+#endif
+}
+
+void Mixer::setPadCrossfadeSec(float sec) {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  if (pad_) pad_->setCrossfadeSec(sec);
+#else
+  (void)sec;
+#endif
+}
+
 
 void Mixer::render_music(float* out, int frames) {
   std::fill(out, out + 2 * frames, 0.0f);
@@ -441,6 +568,7 @@ void Mixer::render_music(float* out, int frames) {
       env_ = 0.0f;
       state_ = kStopped;
       running_ = false;
+      padTransportStop();  // fin de canción: Keep Pad lo sostiene; si no, fade-out
       return;
     }
   }

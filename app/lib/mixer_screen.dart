@@ -18,6 +18,7 @@ import 'engine/section_markers.dart';
 import 'engine/song_mix.dart';
 import 'engine/stem_player.dart';
 import 'engine/worship_pad.dart';
+import 'engine/worship_pad_bridge.dart';
 import 'ui/chord_diagram.dart';
 import 'ui/palette.dart';
 import 'ui/section_marker_bar.dart';
@@ -33,11 +34,16 @@ class MixerScreen extends StatefulWidget {
     required this.stemsDir,
     required this.modelsDir,
     required this.threads,
+    this.player,
   });
   final String title;
   final String stemsDir;
   final String modelsDir; // para el modelo de pulsos
   final int threads;
+
+  /// 테스트용: 네이티브 라이브러리 없이 이미 열어 둔 재생자를 넣는다. 평소에는 null.
+  @visibleForTesting
+  final StemPlayer? player;
 
   @override
   State<MixerScreen> createState() => _MixerScreenState();
@@ -140,9 +146,11 @@ class _MixerScreenState extends State<MixerScreen> {
   int _shownRow = -2; // última fila de la cuadrícula llevada arriba
   final _taps = <double>[]; // «Marca el 1»: toques en segundos de la canción
   String? _tapMsg;
-  // 12키 워십 패드: 곡 사이·멘트 구간을 채운다. 소리 합성은 C++ 패드 엔진(미컴파일)이 맡을
-  // 예정이고, 여기서는 조작 상태(키·음색·정지 시 동작·진행)만 들고 있는다.
+  // 12키 워십 패드: 곡 사이·멘트 구간을 채운다. 소리는 C++ 패드 엔진(pad_engine, Mixer의
+  // 독립 버스)이 맡고, 여기서는 조작 상태(키·음색·정지 시 동작·진행)를 들고 그 변경을
+  // _padBridge(StemPlayer.pad)로 넘긴다. 패드 심볼이 없는 OFF 빌드에서는 브리지가 no-op.
   WorshipPadState _pad = const WorshipPadState();
+  WorshipPadBridge? _padBridge;
   bool _meterHelp =
       false; // «¿Para qué sirve?» abierto en el panel del metrónomo
 
@@ -160,7 +168,8 @@ class _MixerScreenState extends State<MixerScreen> {
   void initState() {
     super.initState();
     try {
-      _player = StemPlayer.open(widget.stemsDir);
+      _player = widget.player ?? StemPlayer.open(widget.stemsDir);
+      _padBridge = _player!.pad..applyAll(_pad);
       for (final s in _player!.stems) {
         _volume[s] = 1;
         _meter[s] = 0;
@@ -271,6 +280,7 @@ class _MixerScreenState extends State<MixerScreen> {
     _lyricsProgress.dispose();
     _saveMix();
     if (_split) _keepScreenOn(false);
+    _padBridge = null; // 브리지는 재생자의 포인터를 쓴다: 닫기 전에 놓는다
     _player?.dispose();
     super.dispose();
   }
@@ -289,9 +299,18 @@ class _MixerScreenState extends State<MixerScreen> {
       _meter[s] = shown;
     }
     // 패드: 곡이 멈추면 설정(유지/페이드아웃)대로 움직이고, 재생이 시작되면 다시 올린다.
+    // 같은 변화를 엔진에도 알린다(엔진은 Mixer에서도 스스로 받는다 — 겹쳐도 무해).
     var pad = _pad;
     if (playing != _playing) {
       pad = playing ? pad.onPlay() : pad.onStop();
+      final bridge = _padBridge;
+      if (bridge != null) {
+        if (playing) {
+          bridge.transportPlay();
+        } else {
+          bridge.transportStop();
+        }
+      }
     }
     pad = pad.advance(0.033);
     // Solo se redibuja si algo cambió (en pausa no gasta batería).
@@ -511,9 +530,12 @@ class _MixerScreenState extends State<MixerScreen> {
   }
 
   /// 패드 상태를 바꾼다. 바뀐 것이 없으면 다시 그리지 않는다.
+  /// 바뀐 설정은 그대로 네이티브 브리지로 넘긴다(켜기/끄기·키·Tone/Motion/Volume·Keep Pad·페이드).
   void _setPad(WorshipPadState Function(WorshipPadState) change) {
     final next = change(_pad);
     if (next == _pad) return;
+    final bridge = _padBridge;
+    if (bridge != null) pushPadChanges(bridge, _pad, next);
     setState(() => _pad = next);
   }
 
