@@ -14,7 +14,11 @@ build-android-*/
 *.flac
 *.m4a
 *.npz
-engine/third_party/
+# Terceros descargados (no se versionan)…
+engine/third_party/*
+# …salvo signalsmith-stretch (MIT): cabeceras fijadas que sí van en el repo (ver VENDOR.md y
+# docs/SIGNALSMITH_STRETCH.md). Compilar con USE_SIGNALSMITH_STRETCH=ON no necesita red.
+!engine/third_party/signalsmith-stretch/
 
 # Librerías nativas copiadas por engine/tools/copy_jnilibs.sh
 app/android/app/src/main/jniLibs/

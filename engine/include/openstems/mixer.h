@@ -4,7 +4,8 @@
 // render() es lo único que corre en el hilo de audio: sin bloqueos ni reservas de memoria.
 // El resto se llama desde cualquier hilo (todo el estado compartido es atómico).
 // Ganancias, arranque, pausa y saltos van con rampas de 10 ms para que no haya chasquidos.
-// Tempo y tono (SoundTouch) se aplican a la mezcla; con tempo 1 y tono 0 no se usa (sonido intacto).
+// Tempo y tono se aplican a la mezcla con el estirador (Stretcher: SoundTouch por defecto, o
+// signalsmith-stretch con USE_SIGNALSMITH_STRETCH=ON); con tempo 1 y tono 0 no se usa (sonido intacto).
 
 #pragma once
 
@@ -14,9 +15,9 @@
 #include <string>
 #include <vector>
 
-namespace soundtouch { class SoundTouch; }
-
 namespace openstems {
+
+class Stretcher;  // stretch_adapter.hpp: SoundTouch (por defecto) o signalsmith-stretch
 
 class Mixer {
  public:
@@ -66,7 +67,7 @@ class Mixer {
   void set_pitch(float semitones);  // transporte sin cambiar la velocidad: ±kMaxPitch semitonos
 
   // Metrónomo: clics en los pulsos (segundos de la canción; accent = primer pulso del compás).
-  // El clic se suma después de SoundTouch: no cambia con el tono y sigue a la velocidad.
+  // El clic se suma después del estirador: no cambia con el tono y sigue a la velocidad.
   void set_clicks(const double* seconds, const uint8_t* accent, int n);
   void set_click_gain(float gain) { click_gain_ = gain < 0 ? 0.0f : gain > 2 ? 2.0f : gain; }  // 0 = apagado
 
@@ -90,9 +91,9 @@ class Mixer {
   void render_clicks(float* out, int frames, int64_t p0, int64_t p1);
   void start_click(bool accent);
   int mix_source(float* buf, int n);  // pistas -> mezcla desde src_pos_; < n al final
-  int produce(float* buf, int n);     // mezcla (con o sin SoundTouch)
-  void resync(int64_t frame);         // vacía SoundTouch y sigue desde frame
-  int64_t heard_position() const;     // src_pos_ menos lo que aún está dentro de SoundTouch
+  int produce(float* buf, int n);     // mezcla (con o sin estirador)
+  void resync(int64_t frame);         // vacía el estirador y sigue desde frame
+  int64_t heard_position() const;     // src_pos_ menos lo que aún está dentro del estirador
 
   Stem st_[kMaxStems];
   int count_ = 0;
@@ -112,7 +113,7 @@ class Mixer {
   bool src_end_ = false;
   bool stretching_ = false;
   float tempo_ = 1.0f, pitch_ = 0.0f;  // aplicados
-  std::unique_ptr<soundtouch::SoundTouch> stretch_;
+  std::unique_ptr<Stretcher> stretch_;
   static constexpr int kChunk = 256;
   float scratch_[2 * kChunk];
 
