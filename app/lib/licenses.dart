@@ -93,6 +93,29 @@ void registerNativeLicenses() {
           'QMUL 자체 고지가 붙은 MIT 형식 라이선스. QMUL과 Chris Cannam의 이름은 이 앱을 홍보하는 데 쓰지 않습니다.\n\nhttps://github.com/vamp-plugins/vamp-plugin-sdk',
         ),
       ),
+      (
+        tr(
+          'signalsmith-stretch · estirador de tempo y tono (opcional)',
+          'signalsmith-stretch · tempo and pitch stretcher (optional)',
+          'signalsmith-stretch · 속도·키 스트레처(선택)',
+        ),
+        'MIT License.\n\n$_mit\n\n'
+            'https://github.com/Signalsmith-Audio/signalsmith-stretch\n'
+            'https://github.com/Signalsmith-Audio/linear\n'
+            'engine/third_party/signalsmith-stretch/ (USE_SIGNALSMITH_STRETCH=ON)',
+      ),
+      (
+        tr(
+          'marcuspee/string-pads (GPL-3.0) · diseño del pad de adoración',
+          'marcuspee/string-pads (GPL-3.0) · worship pad design',
+          'marcuspee/string-pads (GPL-3.0) · 워십 패드 설계',
+        ),
+        tr(
+          'GNU General Public License v3.0. La síntesis del pad de adoración (12 teclas, sin muestras) está portada de este proyecto; LogosWorship es GPL-3.0.\n\n${_src('https://github.com/marcuspee/string-pads')}',
+          'GNU General Public License v3.0. The worship pad synthesis (12 keys, no samples) is ported from this project; LogosWorship is GPL-3.0.\n\n${_src('https://github.com/marcuspee/string-pads')}',
+          'GNU General Public License v3.0. 워십 패드 합성(12키, 샘플 없음)을 이 프로젝트에서 이식했어요. LogosWorship은 GPL-3.0입니다.\n\n${_src('https://github.com/marcuspee/string-pads')}',
+        ),
+      ),
     ];
     for (final (title, text) in items) {
       yield LicenseEntryWithLineBreaks([title], text);

@@ -21,6 +21,7 @@ class SectionMarkerBar extends StatelessWidget {
     this.onUndo,
     this.position,
     this.status,
+    this.enabled = true,
   });
 
   /// 이 곡의 마커들.
@@ -46,6 +47,9 @@ class SectionMarkerBar extends StatelessWidget {
 
   /// 박자 상태 안내 문구. null이면 [book]의 source로 만든다.
   final String? status;
+
+  /// 거짓이면 저장된 마커를 아직 읽는 중이다: 섹션 버튼·이름 바꾸기·삭제·되돌리기가 꺼진다.
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -83,7 +87,7 @@ class SectionMarkerBar extends StatelessWidget {
                   minimumSize: const Size(44, 44),
                   visualDensity: VisualDensity.compact,
                 ),
-                onPressed: onUndo,
+                onPressed: enabled ? onUndo : null,
                 icon: const Icon(Icons.undo_rounded, size: 18),
                 label: Text(tr('Deshacer', 'Undo', '되돌리기')),
               ),
@@ -150,7 +154,7 @@ class SectionMarkerBar extends StatelessWidget {
       side: BorderSide(color: Palette.line),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
     ),
-    onPressed: () => onAdd(type),
+    onPressed: enabled ? () => onAdd(type) : null,
     child: FittedBox(
       fit: BoxFit.scaleDown,
       child: Text(
@@ -215,7 +219,7 @@ class SectionMarkerBar extends StatelessWidget {
                   height: 48,
                 ),
                 padding: EdgeInsets.zero,
-                onPressed: () => _rename(context, m),
+                onPressed: enabled ? () => _rename(context, m) : null,
               ),
               IconButton(
                 key: ValueKey('section-delete-${m.id}'),
@@ -227,7 +231,7 @@ class SectionMarkerBar extends StatelessWidget {
                   height: 48,
                 ),
                 padding: EdgeInsets.zero,
-                onPressed: () => onDelete(m),
+                onPressed: enabled ? () => onDelete(m) : null,
               ),
             ],
           ),

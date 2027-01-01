@@ -11,7 +11,7 @@
 #include <cstring>
 #include <thread>
 
-#include "SoundTouch.h"
+#include "stretch_adapter.hpp"
 
 namespace openstems {
 
@@ -41,7 +41,7 @@ float approach(float cur, float target, float step) {
 
 }  // namespace
 
-Mixer::Mixer() : stretch_(std::make_unique<soundtouch::SoundTouch>()) {
+Mixer::Mixer() : stretch_(std::make_unique<Stretcher>()) {
   stretch_->setSampleRate(kRate);
   stretch_->setChannels(2);
   // Calienta los búferes internos (que no reserve memoria en el hilo de audio la primera vez).
@@ -52,8 +52,8 @@ Mixer::Mixer() : stretch_(std::make_unique<soundtouch::SoundTouch>()) {
     stretch_->putSamples(scratch_, kChunk);
     stretch_->receiveSamples(scratch_, kChunk);
   }
-  stretch_->setTempo(1.0);
-  stretch_->setPitchSemiTones(0.0);
+  stretch_->setTempo(1.0f);
+  stretch_->setPitchSemiTones(0.0f);
   stretch_->clear();
 }
 
@@ -248,15 +248,15 @@ int Mixer::mix_source(float* buf, int n) {
 
 int Mixer::produce(float* buf, int n) {
   if (!stretching_) return mix_source(buf, n);
-  while (int(stretch_->numSamples()) < n && !src_end_) {
+  while (stretch_->numSamples() < n && !src_end_) {
     const int got = mix_source(scratch_, kChunk);
-    if (got > 0) stretch_->putSamples(scratch_, uint32_t(got));
+    if (got > 0) stretch_->putSamples(scratch_, got);
     if (got < kChunk) {
       src_end_ = true;
       stretch_->flush();  // saca lo que queda dentro
     }
   }
-  return int(stretch_->receiveSamples(buf, uint32_t(n)));
+  return stretch_->receiveSamples(buf, n);
 }
 
 void Mixer::resync(int64_t frame) {
@@ -391,7 +391,7 @@ void Mixer::render_music(float* out, int frames) {
   const float pitch = pitch_req_.load(std::memory_order_relaxed);
   const bool want_stretch = std::fabs(tempo - 1.0f) > 1e-3f || std::fabs(pitch) > 1e-3f;
   if (stretching_ && want_stretch && (tempo != tempo_ || pitch != pitch_)) {
-    stretch_->setTempo(tempo);  // dentro del modo SoundTouch los cambios son continuos
+    stretch_->setTempo(tempo);  // dentro del modo estirado los cambios son continuos
     stretch_->setPitchSemiTones(pitch);
     tempo_ = tempo;
     pitch_ = pitch;

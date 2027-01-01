@@ -262,6 +262,58 @@ void main() {
     await tester.pump();
     expect(undone, 1);
   });
+
+  testWidgets('enabled: false(저장된 마커를 읽는 중): 모든 편집 버튼이 꺼진다', (tester) async {
+    var calls = 0;
+    await tester.pumpWidget(
+      _app(
+        SectionMarkerBar(
+          book: _book(),
+          enabled: false,
+          onAdd: (_) => calls++,
+          onSeek: (_) {},
+          onDelete: (_) => calls++,
+          onRename: (_, _) => calls++,
+          onUndo: () => calls++,
+        ),
+      ),
+    );
+    for (final type in SectionType.values) {
+      final b = tester.widget<OutlinedButton>(
+        find.byKey(ValueKey('section-add-${type.id}')),
+      );
+      expect(b.onPressed, isNull, reason: type.id);
+    }
+    expect(
+      tester
+          .widget<TextButton>(find.byKey(const ValueKey('section-undo')))
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('section-delete-verse')),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('section-rename-verse')),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    // 눌러도 콜백이 불리지 않는다.
+    await tester.tap(find.byKey(const ValueKey('section-add-verse')));
+    await tester.tap(find.byKey(const ValueKey('section-delete-verse')));
+    await tester.tap(find.byKey(const ValueKey('section-undo')));
+    await tester.pump();
+    expect(calls, 0);
+  });
 }
 
 /// 한 번 누를 때마다 [at] 시각에 마커를 실제로 추가하는 작은 화면.

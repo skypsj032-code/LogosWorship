@@ -17,9 +17,11 @@ import 'engine/lyrics.dart';
 import 'engine/section_markers.dart';
 import 'engine/song_mix.dart';
 import 'engine/stem_player.dart';
+import 'engine/worship_pad.dart';
 import 'ui/chord_diagram.dart';
 import 'ui/palette.dart';
 import 'ui/section_marker_bar.dart';
+import 'ui/worship_pad_bar.dart';
 import 'worship_presets.dart';
 
 /// Reproductor en 5 pestañas: Mezcla (focos por pista), Letra, Acordes, Diagramas y En vivo.
@@ -124,11 +126,8 @@ class _MixerScreenState extends State<MixerScreen> {
   final _chordsProgress = ValueNotifier<double>(0);
   BeatGrid? _beats;
   String? _beatsError;
-  // 1회 탭 섹션 마커(sections.json): 곡마다 한 벌. 되돌리기용으로 바꾸기 전 책을 쌓아 둔다.
-  SectionBook _sections = SectionBook();
-  bool _sectionsLoaded = false;
-  final _sectionHistory = <SectionBook>[];
-  static const _sectionHistoryMax = 20;
+  // 1회 탭 섹션 마커(sections.json): 곡마다 한 벌. 되돌리기 기록과 로딩 여부도 여기 담긴다.
+  final _sections = SectionNotebook();
   Future<void> _sectionSaving = Future<void>.value();
   // Metrónomo: elegido una vez, vale para todas las canciones de la sesión.
   static bool _clickOn = false;
@@ -141,6 +140,9 @@ class _MixerScreenState extends State<MixerScreen> {
   int _shownRow = -2; // última fila de la cuadrícula llevada arriba
   final _taps = <double>[]; // «Marca el 1»: toques en segundos de la canción
   String? _tapMsg;
+  // 12키 워십 패드: 곡 사이·멘트 구간을 채운다. 소리 합성은 C++ 패드 엔진(미컴파일)이 맡을
+  // 예정이고, 여기서는 조작 상태(키·음색·정지 시 동작·진행)만 들고 있는다.
+  WorshipPadState _pad = const WorshipPadState();
   bool _meterHelp =
       false; // «¿Para qué sirve?» abierto en el panel del metrónomo
 
@@ -254,11 +256,9 @@ class _MixerScreenState extends State<MixerScreen> {
   void _loadSections() {
     SectionBook.load(widget.stemsDir).then((b) {
       if (!mounted) return;
-      setState(() {
-        // 박자가 먼저 준비돼 있으면 그 마디 시각에 맞춘다.
-        _sections = _beats == null ? b : b.withGrid(_beats);
-        _sectionsLoaded = true;
-      });
+      // 박자가 먼저 준비돼 있으면 그 마디 시각에 맞춘다. 읽기 전 편집은 막혀 있으므로
+      // 여기서 읽어 온 책이 곧 지금 상태다.
+      setState(() => _sections.load(b, _beats));
     });
   }
 
@@ -288,11 +288,18 @@ class _MixerScreenState extends State<MixerScreen> {
       meters |= shown != _meter[s];
       _meter[s] = shown;
     }
+    // 패드: 곡이 멈추면 설정(유지/페이드아웃)대로 움직이고, 재생이 시작되면 다시 올린다.
+    var pad = _pad;
+    if (playing != _playing) {
+      pad = playing ? pad.onPlay() : pad.onStop();
+    }
+    pad = pad.advance(0.033);
     // Solo se redibuja si algo cambió (en pausa no gasta batería).
-    if (pos != _pos || playing != _playing || meters) {
+    if (pos != _pos || playing != _playing || meters || pad != _pad) {
       setState(() {
         _pos = pos;
         _playing = playing;
+        _pad = pad;
       });
     }
   }
@@ -436,18 +443,8 @@ class _MixerScreenState extends State<MixerScreen> {
     if (plan == null) return;
     HapticFeedback.selectionClick();
     setState(() {
-      _solo.clear();
-      for (final e in plan.targets.entries) {
-        final target = e.value;
-        // clic y guía: nunca se tocan (su salida al público sigue en 0)
-        if (target.audible == null) continue;
-        if (target.audible!) {
-          _muted.remove(e.key);
-          _volume[e.key] = target.gain ?? 1;
-        } else {
-          _muted.add(e.key);
-        }
-      }
+      // 솔로를 풀되 클릭·가이드의 실제 들림 상태는 그대로 지키고, 반주 트랙은 계획대로.
+      applyPresetPlan(plan, muted: _muted, solo: _solo, volume: _volume);
       _applyGains();
     });
   }
@@ -512,6 +509,30 @@ class _MixerScreenState extends State<MixerScreen> {
       ),
     );
   }
+
+  /// 패드 상태를 바꾼다. 바뀐 것이 없으면 다시 그리지 않는다.
+  void _setPad(WorshipPadState Function(WorshipPadState) change) {
+    final next = change(_pad);
+    if (next == _pad) return;
+    setState(() => _pad = next);
+  }
+
+  /// 12키 워십 패드 바 — 라이브 탭에서 곡 사이·멘트 구간을 채운다.
+  Widget _padBar() => WorshipPadBar(
+    state: _pad,
+    onEnabled: (v) {
+      HapticFeedback.selectionClick();
+      _setPad((s) => s.setEnabled(v));
+    },
+    onKey: (k) {
+      HapticFeedback.selectionClick();
+      _setPad((s) => s.setKey(k));
+    },
+    onTone: (v) => _setPad((s) => s.withTone(v)),
+    onMotion: (v) => _setPad((s) => s.withMotion(v)),
+    onVolume: (v) => _setPad((s) => s.withVolume(v)),
+    onKeep: (v) => _setPad((s) => s.withKeepOnStop(v)),
+  );
 
   // Si la pantalla se apaga, la app se oculta y la canción se pausa: en directo no puede pasar.
   void _keepScreenOn(bool on) =>
@@ -622,10 +643,8 @@ class _MixerScreenState extends State<MixerScreen> {
       _beats = b;
       _barChords = null;
       _shownRow = -2;
-      // 마디로 찍어 둔 마커가 있으면 그 마디 첫 박 시각을 새 타임라인에 맞춘다.
-      if (_sectionsLoaded && _sections.markers.isNotEmpty) {
-        _sections = _sections.withGrid(b);
-      }
+      // 마디로 찍어 둔 마커와 되돌리기 기록을 새 타임라인에 맞춘다.
+      _sections.setGrid(b);
     });
   }
 
@@ -633,7 +652,13 @@ class _MixerScreenState extends State<MixerScreen> {
   Widget _sectionBar() {
     final b = _beats;
     final String status;
-    if (b != null && (b.bars.isNotEmpty || b.beats.isNotEmpty)) {
+    if (!_sections.loaded) {
+      status = tr(
+        'Cargando las marcas guardadas…',
+        'Loading saved marks…',
+        '저장된 마커 불러오는 중…',
+      );
+    } else if (b != null && (b.bars.isNotEmpty || b.beats.isNotEmpty)) {
       status = b.bars.isNotEmpty
           ? tr(
               'Toca y se pega al primer tiempo del compás más cercano',
@@ -653,14 +678,15 @@ class _MixerScreenState extends State<MixerScreen> {
       status = tr('Calculando los pulsos…', 'Finding the beat…', '박자 계산 중…');
     }
     return SectionMarkerBar(
-      book: _sections,
+      book: _sections.book,
+      enabled: _sections.loaded,
       position: _pos,
       status: status,
       onAdd: _addSection,
       onSeek: _seekSection,
       onDelete: _deleteSection,
       onRename: _renameSection,
-      onUndo: _sectionHistory.isEmpty ? null : _undoSection,
+      onUndo: _sections.canUndo ? _undoSection : null,
     );
   }
 
@@ -680,49 +706,34 @@ class _MixerScreenState extends State<MixerScreen> {
       p.position.inMicroseconds / 1e6,
       grid: _beats,
     );
+    if (res == null) return; // 아직 sections.json을 읽는 중
     if (!res.added) {
       // 같은 자리에 같은 섹션이 이미 있다(두 번 눌림).
       HapticFeedback.selectionClick();
       return;
     }
     HapticFeedback.mediumImpact();
-    setState(() {
-      _pushSectionHistory(_sections);
-      _sections = res.book;
-    });
+    setState(() {});
     _saveSections();
   }
 
-  void _pushSectionHistory(SectionBook before) {
-    _sectionHistory.add(before);
-    if (_sectionHistory.length > _sectionHistoryMax) {
-      _sectionHistory.removeAt(0);
-    }
-  }
-
   void _undoSection() {
-    if (_sectionHistory.isEmpty) return;
+    if (!_sections.undo()) return;
     HapticFeedback.selectionClick();
-    setState(() => _sections = _sectionHistory.removeLast());
+    setState(() {});
     _saveSections();
   }
 
   void _deleteSection(SectionMarker m) {
+    if (!_sections.remove(m)) return;
     HapticFeedback.selectionClick();
-    setState(() {
-      _pushSectionHistory(_sections);
-      _sections = _sections.remove(m);
-    });
+    setState(() {});
     _saveSections();
   }
 
   void _renameSection(SectionMarker m, String label) {
-    final next = _sections.rename(m, label);
-    if (identical(next, _sections)) return;
-    setState(() {
-      _pushSectionHistory(_sections);
-      _sections = next;
-    });
+    if (!_sections.rename(m, label)) return;
+    setState(() {});
     _saveSections();
   }
 
@@ -741,7 +752,7 @@ class _MixerScreenState extends State<MixerScreen> {
   void _saveSections() {
     // 저장은 차례차례: 빠르게 두 번 찍어도 나중 상태가 먼저 쓰인 것을 덮지 않는다.
     final dir = widget.stemsDir;
-    final book = _sections;
+    final book = _sections.book;
     _sectionSaving = _sectionSaving.then((_) => book.save(dir)).catchError((
       Object e,
     ) {
@@ -1255,6 +1266,10 @@ class _MixerScreenState extends State<MixerScreen> {
               ),
             ],
           ),
+        const SizedBox(height: 8),
+        const Divider(),
+        _padBar(),
+        const SizedBox(height: 8),
         for (final s in _stemRows.expand((r) => r)) ...[
           const SizedBox(height: 12),
           Row(

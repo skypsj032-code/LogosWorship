@@ -18,6 +18,16 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 option(OPENSTEMS_BUILD_TESTS "Compilar las pruebas" ON)
 
+# 2단계 나머지: estirador de tempo/tono. OFF (por defecto) = SoundTouch 2.4.1, el camino de
+# siempre. ON = signalsmith-stretch (MIT) vendido en third_party/signalsmith-stretch/.
+# La rama ON está preparada pero SIN compilar ni medir todavía: ver docs/SIGNALSMITH_STRETCH.md.
+option(USE_SIGNALSMITH_STRETCH "Usar signalsmith-stretch (MIT) en vez de SoundTouch" OFF)
+
+# 2단계 나머지: sintetizador del pad de adoración (pad_engine.cpp, GPL-3.0, porte de string-pads).
+# OFF por defecto: no cambia la compilación actual. La rama ON está SIN compilar (no había
+# compilador/NDK en el entorno): ver docs/WORSHIP_PAD.md.
+option(OPENSTEMS_ENABLE_WORSHIP_PAD "Compilar el motor del pad de adoración (en preparación)" OFF)
+
 # ONNX Runtime precompilado (bash tools/fetch_ort.sh).
 #   escritorio: third_party/ort-linux   (include/, lib/)
 #   Android:    third_party/ort-android (headers/, jni/<ABI>/), del AAR de Maven
@@ -56,26 +66,36 @@ target_link_libraries(openstems_engine PUBLIC openstems_stft onnxruntime)
 set_target_properties(openstems_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(openstems_engine PRIVATE -Wall -Wextra)
 
-# SoundTouch (LGPL-2.1, bash tools/fetch_soundtouch.sh): tempo y tono del mezclador. Se compila aquí
-# (solo lo necesario, sin BPM) con muestras float y NEON en arm64, como su propio CMakeLists.
-set(ST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/soundtouch")
-if(NOT EXISTS "${ST_DIR}/include/SoundTouch.h")
-  message(FATAL_ERROR "No está SoundTouch: ejecuta bash engine/tools/fetch_soundtouch.sh")
+# Estirador de tempo y tono del mezclador (src/stretch_adapter.cpp).
+#   - Por defecto: SoundTouch (LGPL-2.1, bash tools/fetch_soundtouch.sh). Se compila aquí
+#     (solo lo necesario, sin BPM) con muestras float y NEON en arm64, como su propio CMakeLists.
+#   - USE_SIGNALSMITH_STRETCH=ON: se salta SoundTouch y se usan las cabeceras MIT vendidas en
+#     third_party/signalsmith-stretch/ (sin red al compilar).
+if(NOT USE_SIGNALSMITH_STRETCH)
+  set(ST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/soundtouch")
+  if(NOT EXISTS "${ST_DIR}/include/SoundTouch.h")
+    message(FATAL_ERROR "No está SoundTouch: ejecuta bash engine/tools/fetch_soundtouch.sh")
+  endif()
+  set(ST_SRC "${ST_DIR}/source/SoundTouch")
+  add_library(soundtouch STATIC
+    ${ST_SRC}/AAFilter.cpp ${ST_SRC}/FIFOSampleBuffer.cpp ${ST_SRC}/FIRFilter.cpp
+    ${ST_SRC}/InterpolateCubic.cpp ${ST_SRC}/InterpolateLinear.cpp ${ST_SRC}/InterpolateShannon.cpp
+    ${ST_SRC}/RateTransposer.cpp ${ST_SRC}/SoundTouch.cpp ${ST_SRC}/TDStretch.cpp
+    ${ST_SRC}/cpu_detect_x86.cpp ${ST_SRC}/sse_optimized.cpp ${ST_SRC}/mmx_optimized.cpp)
+  target_include_directories(soundtouch PUBLIC "${ST_DIR}/include")
+  target_compile_definitions(soundtouch PUBLIC SOUNDTOUCH_FLOAT_SAMPLES
+    SOUNDTOUCH_PREVENT_CLICK_AT_RATE_CROSSOVER=1)  # sin chasquido al pasar de agudo a grave
+  target_compile_options(soundtouch PRIVATE -O3 -ffast-math -w)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)")
+    target_compile_definitions(soundtouch PRIVATE SOUNDTOUCH_USE_NEON)
+  endif()
+  set_target_properties(soundtouch PROPERTIES POSITION_INDEPENDENT_CODE ON)
+else()
+  set(SS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/signalsmith-stretch")
+  if(NOT EXISTS "${SS_DIR}/signalsmith-stretch.h")
+    message(FATAL_ERROR "No está signalsmith-stretch.h en ${SS_DIR} (está vendido en el repo)")
+  endif()
 endif()
-set(ST_SRC "${ST_DIR}/source/SoundTouch")
-add_library(soundtouch STATIC
-  ${ST_SRC}/AAFilter.cpp ${ST_SRC}/FIFOSampleBuffer.cpp ${ST_SRC}/FIRFilter.cpp
-  ${ST_SRC}/InterpolateCubic.cpp ${ST_SRC}/InterpolateLinear.cpp ${ST_SRC}/InterpolateShannon.cpp
-  ${ST_SRC}/RateTransposer.cpp ${ST_SRC}/SoundTouch.cpp ${ST_SRC}/TDStretch.cpp
-  ${ST_SRC}/cpu_detect_x86.cpp ${ST_SRC}/sse_optimized.cpp ${ST_SRC}/mmx_optimized.cpp)
-target_include_directories(soundtouch PUBLIC "${ST_DIR}/include")
-target_compile_definitions(soundtouch PUBLIC SOUNDTOUCH_FLOAT_SAMPLES
-  SOUNDTOUCH_PREVENT_CLICK_AT_RATE_CROSSOVER=1)  # sin chasquido al pasar de agudo a grave
-target_compile_options(soundtouch PRIVATE -O3 -ffast-math -w)
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)")
-  target_compile_definitions(soundtouch PRIVATE SOUNDTOUCH_USE_NEON)
-endif()
-set_target_properties(soundtouch PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Acordes: Chordino / NNLS-Chroma (GPL-2.0+) + Vamp Plugin SDK (tipo MIT), bash tools/fetch_chordino.sh.
 # Solo lo que usa Chordino (sin NNLSChroma/Tuning ni el cargador de plugins) y sin Boost (parche).
@@ -126,10 +146,24 @@ add_subdirectory(${WHISPER_DIR} whisper EXCLUDE_FROM_ALL)
 
 # Lo que carga la app (dart:ffi): solo exporta la API C de openstems_c.h
 # Carga de audio: lector WAV propio + MediaCodec del NDK en Android
-add_library(openstems_audio STATIC src/audio.cpp src/mixer.cpp)
-target_link_libraries(openstems_audio PUBLIC openstems_stft PRIVATE soundtouch)
+add_library(openstems_audio STATIC src/audio.cpp src/mixer.cpp src/stretch_adapter.cpp)
+if(USE_SIGNALSMITH_STRETCH)
+  target_include_directories(openstems_audio PRIVATE "${SS_DIR}")
+  target_compile_definitions(openstems_audio PRIVATE OPENSTEMS_USE_SIGNALSMITH_STRETCH=1)
+  target_link_libraries(openstems_audio PUBLIC openstems_stft)
+else()
+  target_link_libraries(openstems_audio PUBLIC openstems_stft PRIVATE soundtouch)
+endif()
 set_target_properties(openstems_audio PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(openstems_audio PRIVATE -Wall -Wextra)
+if(OPENSTEMS_ENABLE_WORSHIP_PAD)
+  # Pad de adoración: por ahora solo compila la biblioteca y su prueba; Mixer todavía no la llama.
+  add_library(openstems_pad STATIC src/pad_engine.cpp)
+  target_include_directories(openstems_pad PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_target_properties(openstems_pad PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_options(openstems_pad PRIVATE -Wall -Wextra)
+  target_link_libraries(openstems_audio PUBLIC openstems_pad)
+endif()
 if(ANDROID)
   target_sources(openstems_audio PRIVATE src/decode_android.cpp)
   target_link_libraries(openstems_audio PUBLIC mediandk)
@@ -176,6 +210,14 @@ if(OPENSTEMS_BUILD_TESTS)
   target_link_libraries(test_beats PRIVATE openstems_engine openstems)
   target_link_libraries(test_lyrics PRIVATE openstems)
   target_include_directories(test_lyrics PRIVATE include)
+
+  if(OPENSTEMS_ENABLE_WORSHIP_PAD)
+    add_executable(test_pad_engine tests/test_pad_engine.cpp)
+    target_link_libraries(test_pad_engine PRIVATE openstems_pad)
+    if(NOT ANDROID)
+      add_test(NAME pad_engine COMMAND test_pad_engine)
+    endif()
+  endif()
 
   if(NOT ANDROID)  # en Android se ejecutan con tools/android_test.sh
     add_test(NAME stft COMMAND test_stft ${REF})
