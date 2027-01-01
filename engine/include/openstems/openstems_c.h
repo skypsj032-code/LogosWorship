@@ -122,6 +122,25 @@ OS_API void os_player_set_click_gain(os_player* p, float gain); /* 0 = apagado, 
 /* Salida dividida (directo): pistas en mono a izquierda y derecha por separado; el clic, solo a la izquierda. */
 OS_API void os_player_set_split(os_player* p, int on);
 OS_API void os_player_set_split_gain(os_player* p, int stem, float left, float right); /* 0..2 */
+/* ---- Pad de adoración de 12 teclas (docs/WORSHIP_PAD.md) ----
+ * Bus propio dentro del Mixer: independiente de las pistas (número, mute/solo, ganancias) y del
+ * tempo/tono del estirador (siempre afinado). Se suma al final de la salida; con la salida
+ * dividida va solo a la izquierda (auriculares), como el clic (el público no lo recibe).
+ * El propio Mixer avisa al pad de play/pausa/fin de canción; os_player_pad_transport_play/stop
+ * existen para sincronizar desde la UI (repetirlos no cambia nada).
+ * Compilado solo con OPENSTEMS_ENABLE_WORSHIP_PAD=ON. Con OFF (por defecto) los símbolos
+ * existen igual y todos son no-op; os_player_pad_available devuelve 0. */
+OS_API int os_player_pad_available(const os_player* p); /* 1 = motor del pad incluido en la .so */
+OS_API void os_player_set_pad_enabled(os_player* p, int on);
+OS_API void os_player_set_pad_key(os_player* p, int key);         /* 0 = C … 11 = B */
+OS_API void os_player_set_pad_tone(os_player* p, float tone01);   /* 0 = cálido … 1 = brillante */
+OS_API void os_player_set_pad_motion(os_player* p, float motion01); /* 0 = fijo … 1 = lento */
+OS_API void os_player_set_pad_volume(os_player* p, float volume01); /* 0..1 */
+OS_API void os_player_set_pad_keep_on_stop(os_player* p, int keep); /* 1 = sigue al parar/ment */
+OS_API void os_player_set_pad_fade_sec(os_player* p, float sec);    /* 0..30 (4 por defecto) */
+OS_API void os_player_set_pad_crossfade_sec(os_player* p, float sec); /* 0..15 (3.5 por defecto) */
+OS_API void os_player_pad_transport_play(os_player* p);
+OS_API void os_player_pad_transport_stop(os_player* p);
 OS_API const char* os_player_error(const os_player* p);
 OS_API void os_player_close(os_player* p);
 

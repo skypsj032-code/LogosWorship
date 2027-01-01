@@ -31,6 +31,10 @@ struct os_player {
   AAudioStream* stream = nullptr;
   std::thread restarter;
   std::atomic<bool> restarting{false};
+  // Espera a que el pad calle tras una pausa para apagar la salida entonces (Pad con Keep Pad
+  // o fade-out en curso). Nunca se toma mu dentro del hilo de audio.
+  std::thread pad_idler;
+  std::atomic<bool> pad_idling{false};
   std::atomic<bool> closing{false};
 #endif
 };
@@ -104,6 +108,24 @@ void on_error(AAudioStream*, void* user, aaudio_result_t err) {
     p->restarting = false;
   });
 }
+
+// Con la canción parada y la salida encendida por el pad (Keep Pad o fade-out en curso): espera
+// en un hilo ligero a que el pad calle y entonces pausa la salida. Si la canción vuelve a sonar,
+// no la toca. Llamar solo con p->mix parado.
+void watch_pad_tail(os_player* p) {
+  if (p->pad_idling.exchange(true)) return;  // ya hay uno esperando
+  if (p->pad_idler.joinable()) p->pad_idler.join();  // el anterior ya terminó
+  p->pad_idler = std::thread([p] {
+    while (!p->closing && !p->mix.playing() && p->mix.padActive())
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::lock_guard<std::mutex> l(p->mu);
+    if (!p->closing && !p->mix.playing() && p->stream &&
+        AAudioStream_getState(p->stream) == AAUDIO_STREAM_STATE_STARTED) {
+      AAudioStream_requestPause(p->stream);
+    }
+    p->pad_idling = false;
+  });
+}
 #endif
 
 }  // namespace
@@ -134,7 +156,10 @@ int os_player_play(os_player* p) {
   std::lock_guard<std::mutex> l(p->mu);
   if (!open_stream(p)) return OS_ERR_AUDIO;
   p->mix.play();
-  const aaudio_result_t r = AAudioStream_requestStart(p->stream);
+  // Con el pad en Keep Pad la salida ya sigue encendida tras la pausa: no se arranca dos veces.
+  aaudio_result_t r = AAUDIO_OK;
+  if (AAudioStream_getState(p->stream) != AAUDIO_STREAM_STATE_STARTED)
+    r = AAudioStream_requestStart(p->stream);
   if (r != AAUDIO_OK) {
     p->mix.stop_now();
     p->error = std::string("no se pudo arrancar el audio: ") + AAudio_convertResultToText(r);
@@ -155,6 +180,12 @@ void os_player_pause(os_player* p) {
 #ifdef __ANDROID__
   // Espera a que la rampa de 10 ms termine (como mucho 100 ms) y para la salida (ahorra batería).
   for (int i = 0; i < 20 && !p->mix.stopped(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  // El pad sigue sonando (Keep Pad) o desvaneciéndose: la salida no se apaga todavía; un hilo
+  // ligero la pausa en cuanto el pad calle (o vuelva la canción). Si no hay pad, como siempre.
+  if (p->mix.padActive()) {
+    watch_pad_tail(p);
+    return;
+  }
   p->mix.stop_now();
   std::lock_guard<std::mutex> l(p->mu);
   if (p->stream) AAudioStream_requestPause(p->stream);
@@ -219,6 +250,55 @@ void os_player_set_split(os_player* p, int on) {
 void os_player_set_split_gain(os_player* p, int stem, float left, float right) {
   if (p) p->mix.set_split_gain(stem, left, right);
 }
+int os_player_pad_available(const os_player* p) {
+  return p && Mixer::padSupported() ? 1 : 0;
+}
+void os_player_set_pad_enabled(os_player* p, int on) {
+  if (!p) return;
+  p->mix.setPadEnabled(on != 0);
+#ifdef __ANDROID__
+  // Con la canción parada la salida suele estar en pausa: al encender el pad hay que encender la
+  // salida (el Mixer sigue parado; render() solo suma el pad). Al apagarlo, la salida se pausa
+  // cuando el fade-out termina.
+  if (!p->mix.playing()) {
+    if (on) {
+      std::lock_guard<std::mutex> l(p->mu);
+      if (open_stream(p) && AAudioStream_getState(p->stream) != AAUDIO_STREAM_STATE_STARTED) {
+        AAudioStream_requestStart(p->stream);
+      }
+    } else {
+      watch_pad_tail(p);
+    }
+  }
+#endif
+}
+void os_player_set_pad_key(os_player* p, int key) {
+  if (p) p->mix.setPadKey(key);
+}
+void os_player_set_pad_tone(os_player* p, float tone01) {
+  if (p) p->mix.setPadTone(tone01);
+}
+void os_player_set_pad_motion(os_player* p, float motion01) {
+  if (p) p->mix.setPadMotion(motion01);
+}
+void os_player_set_pad_volume(os_player* p, float volume01) {
+  if (p) p->mix.setPadVolume(volume01);
+}
+void os_player_set_pad_keep_on_stop(os_player* p, int keep) {
+  if (p) p->mix.setPadKeepOnStop(keep != 0);
+}
+void os_player_set_pad_fade_sec(os_player* p, float sec) {
+  if (p) p->mix.setPadFadeOutSec(sec);
+}
+void os_player_set_pad_crossfade_sec(os_player* p, float sec) {
+  if (p) p->mix.setPadCrossfadeSec(sec);
+}
+void os_player_pad_transport_play(os_player* p) {
+  if (p) p->mix.padTransportPlay();
+}
+void os_player_pad_transport_stop(os_player* p) {
+  if (p) p->mix.padTransportStop();
+}
 float os_player_level(os_player* p, int stem) { return p ? p->mix.take_level(stem) : 0.0f; }
 int os_player_waveform(const os_player* p, int stem, float* out, int n) {
   return p && p->mix.waveform(stem, out, n) ? OS_OK : OS_ERR_ARGS;
@@ -238,6 +318,7 @@ void os_player_close(os_player* p) {
     close_stream(p);  // tras esto no hay más callbacks
   }
   if (p->restarter.joinable()) p->restarter.join();
+  if (p->pad_idler.joinable()) p->pad_idler.join();
   {
     std::lock_guard<std::mutex> l(p->mu);
     close_stream(p);  // por si el reinicio abrió una justo antes

@@ -18,6 +18,7 @@
 namespace openstems {
 
 class Stretcher;  // stretch_adapter.hpp: SoundTouch (por defecto) o signalsmith-stretch
+class WorshipPadEngine;  // pad_engine.hpp: bus del pad de adoración (solo con OPENSTEMS_ENABLE_WORSHIP_PAD)
 
 class Mixer {
  public:
@@ -71,6 +72,29 @@ class Mixer {
   void set_clicks(const double* seconds, const uint8_t* accent, int n);
   void set_click_gain(float gain) { click_gain_ = gain < 0 ? 0.0f : gain > 2 ? 2.0f : gain; }  // 0 = apagado
 
+  // Pad de adoración (docs/WORSHIP_PAD.md): bus propio, independiente de las pistas (número,
+  // mute/solo, ganancias) y del estirador (siempre afinado). Se suma al final de render().
+  // Con OPENSTEMS_ENABLE_WORSHIP_PAD=OFF (por defecto) todo esto es no-op y padActive() es false:
+  // la compilación y la API C no cambian.
+  static constexpr bool padSupported() {
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+    return true;
+#else
+    return false;
+#endif
+  }
+  bool padActive() const;  // true mientras suene o se desvanezca (Keep Pad / fade-out)
+  void padTransportPlay();   // la canción arranca (evento de transporte)
+  void padTransportStop();   // la canción se detiene: mantiene (Keep Pad) o hace fade-out
+  void setPadEnabled(bool on);
+  void setPadKey(int key);  // 0 = C … 11 = B
+  void setPadTone(float tone01);
+  void setPadMotion(float motion01);
+  void setPadVolume(float volume01);
+  void setPadKeepOnStop(bool keep);
+  void setPadFadeOutSec(float sec);
+  void setPadCrossfadeSec(float sec);
+
   static constexpr float kMinTempo = 0.5f, kMaxTempo = 1.5f, kMaxPitch = 12.0f;
 
  private:
@@ -89,6 +113,7 @@ class Mixer {
   void close();
   void render_music(float* out, int frames);
   void render_clicks(float* out, int frames, int64_t p0, int64_t p1);
+  void render_pad(float* out, int frames);
   void start_click(bool accent);
   int mix_source(float* buf, int n);  // pistas -> mezcla desde src_pos_; < n al final
   int produce(float* buf, int n);     // mezcla (con o sin estirador)
@@ -114,6 +139,9 @@ class Mixer {
   bool stretching_ = false;
   float tempo_ = 1.0f, pitch_ = 0.0f;  // aplicados
   std::unique_ptr<Stretcher> stretch_;
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+  std::unique_ptr<WorshipPadEngine> pad_;  // solo existe si el pad está compilado (ON)
+#endif
   static constexpr int kChunk = 256;
   float scratch_[2 * kChunk];
 

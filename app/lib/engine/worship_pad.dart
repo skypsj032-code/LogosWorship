@@ -160,8 +160,9 @@ enum PadPhase {
 
 /// 워십 패드의 설정과 지금 상태. 불변 값이라 바꿀 때마다 새 상태가 돌아온다.
 ///
-/// 소리는 아직 C++ 패드 엔진(미컴파일)이 맡는다. 이 모델은 슬라이더·키·정지 시 동작을
-/// 값으로 옮겨 두고, 위젯과 테스트가 같은 규칙을 보게 한다.
+/// 소리는 C++ 패드 엔진(engine/src/pad_engine, Mixer의 독립 버스 — 미컴파일)이 맡는다.
+/// 이 모델은 슬라이더·키·정지 시 동작을 값으로 옮겨 두고, 위젯과 테스트가 같은 규칙을 보게
+/// 하며, 바뀐 설정은 WorshipPadBridge(os_player_set_pad_*)로 엔진에 전달된다.
 class WorshipPadState {
   const WorshipPadState({
     this.enabled = false,

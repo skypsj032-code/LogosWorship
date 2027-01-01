@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 import 'openstems_ffi.dart';
+import 'worship_pad_bridge.dart';
 
 /// Una pista, en el orden del motor (índice = número de pista en la API C). O es de una canción
 /// separada (las seis constantes) o de una secuencia multipista ([Stem.track]).
@@ -117,6 +118,13 @@ class StemPlayer {
 
   /// Pistas de esta canción: las 4 de siempre o, con guitarra y piano, 6.
   final List<Stem> stems;
+
+  /// 12키 워십 패드 제어 브리지. libopenstems.so에 패드 심볼이 없으면(기본 OFF 빌드)
+  /// 조용히 no-op이 된다.
+  late final WorshipPadBridge pad = WorshipPadBridge(
+    PadSymbols.lookup(OpenStemsLib.library),
+    _p,
+  );
 
   Duration get duration => _toDuration(length);
   Duration get position => _toDuration(_lib.playerPosition(_p));

@@ -377,6 +377,78 @@ int main(int argc, char** argv) {
           "exportar: destino imposible -> error");
   }
 
+  // ---- Pad de adoración: bus propio, independiente de las pistas y del estirador ----
+  {
+    Mixer pm;
+    check(pm.open(dir, err), "pad: abre las 4 pistas");
+    os_player* pp = os_player_open(dir.c_str(), e, sizeof e);
+    check(pp != nullptr && os_player_pad_available(nullptr) == 0, "pad: os_player_open");
+    auto top = [](const std::vector<float>& v) {
+      float p = 0;
+      for (float x : v) p = std::max(p, std::fabs(x));
+      return p;
+    };
+#ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
+    check(os_player_pad_available(pp) == 1, "pad ON: disponible");
+    check(!pm.padActive() && max_step(run(pm, 1000)) == 0.0f, "pad ON: apagado por defecto no suena");
+    // Encendido con la canción parada: suena igual (bus independiente de las pistas).
+    pm.setPadEnabled(true);
+    auto padv = run(pm, 4410);
+    check(pm.stopped() && pm.padActive() && top(padv) > 1e-4f,
+          "pad ON: suena con la canción parada");
+    // Silenciar todas las pistas no lo toca.
+    for (int s = 0; s < 4; ++s) pm.set_gain(s, 0.0f);
+    check(top(run(pm, 4410)) > 1e-4f, "pad ON: no depende de las ganancias de las pistas");
+    // Keep Pad: al pausar la canción el pad sigue.
+    pm.setPadKeepOnStop(true);
+    pm.play();
+    run(pm, 500);
+    pm.pause();
+    run(pm, 2000);
+    check(!pm.playing() && pm.padActive(), "pad ON: Keep Pad sostiene al pausar");
+    // Sin Keep Pad: fade-out de 4 s y después silencio total.
+    pm.setPadKeepOnStop(false);
+    pm.play();
+    run(pm, 500);
+    pm.pause();
+    run(pm, 2000);
+    check(pm.padActive(), "pad ON: a mitad del fade-out sigue activo");
+    run(pm, 3000);
+    check(!pm.padActive() && max_step(run(pm, 1000)) == 0.0f, "pad ON: tras el fade-out se calla");
+    // La API C del pad existe y no rompe nada.
+    os_player_set_pad_enabled(pp, 0);
+    os_player_set_pad_key(pp, 7);
+    os_player_set_pad_tone(pp, 0.9f);
+    os_player_set_pad_motion(pp, 0.2f);
+    os_player_set_pad_volume(pp, 0.5f);
+    os_player_set_pad_keep_on_stop(pp, 0);
+    os_player_set_pad_fade_sec(pp, 3.0f);
+    os_player_set_pad_crossfade_sec(pp, 1.0f);
+    os_player_pad_transport_play(pp);
+    os_player_pad_transport_stop(pp);
+#else
+    check(os_player_pad_available(pp) == 0, "pad OFF: disponible = 0");
+    check(!pm.padActive() && max_step(run(pm, 1000)) == 0.0f, "pad OFF: silencio");
+    // Los mismos símbolos de la API C existen y son no-op: no cambian nada.
+    os_player_set_pad_enabled(pp, 1);
+    os_player_set_pad_key(pp, 7);
+    os_player_set_pad_tone(pp, 0.9f);
+    os_player_set_pad_motion(pp, 0.2f);
+    os_player_set_pad_volume(pp, 0.5f);
+    os_player_set_pad_keep_on_stop(pp, 1);
+    os_player_set_pad_fade_sec(pp, 3.0f);
+    os_player_set_pad_crossfade_sec(pp, 1.0f);
+    os_player_pad_transport_play(pp);
+    os_player_pad_transport_stop(pp);
+    pm.setPadEnabled(true);
+    check(!pm.padActive() && max_step(run(pm, 1000)) == 0.0f, "pad OFF: no-op, silencio");
+    pm.play();
+    auto mv = run(pm, 2000);
+    check(std::fabs(mv[1999] - 1.0f) < 1e-3f, "pad OFF: la mezcla de pistas es la de siempre");
+#endif
+    os_player_close(pp);
+  }
+
   std::printf(failures ? "FALLO (%d)\n" : "OK\n", failures);
   return failures ? 1 : 0;
 }
