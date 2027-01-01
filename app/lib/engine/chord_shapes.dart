@@ -81,10 +81,10 @@ enum Instrument {
   piano;
 
   String get label => switch (this) {
-    guitar => tr('Guitarra', 'Guitar'),
-    ukulele => tr('Ukelele', 'Ukulele'),
-    bass => tr('Bajo', 'Bass'),
-    piano => tr('Piano', 'Piano'),
+    guitar => tr('Guitarra', 'Guitar', '기타'),
+    ukulele => tr('Ukelele', 'Ukulele', '우쿨렐레'),
+    bass => tr('Bajo', 'Bass', '베이스'),
+    piano => tr('Piano', 'Piano', '피아노'),
   };
 
   bool get isKeyboard => this == piano;
@@ -189,39 +189,52 @@ const qualityIntervals = <String, List<int>>{
 };
 
 Map<String, String> get qualityLabels => {
-  'maj': tr('Mayor', 'Major'),
-  'm': tr('Menor', 'Minor'),
-  '7': tr('Séptima dominante', 'Dominant seventh'),
-  'maj7': tr('Mayor séptima', 'Major seventh'),
-  'm7': tr('Menor séptima', 'Minor seventh'),
-  'mMaj7': tr('Menor con séptima mayor', 'Minor major seventh'),
-  '6': tr('Sexta', 'Sixth'),
-  'm6': tr('Menor sexta', 'Minor sixth'),
-  '69': tr('Sexta novena (6/9)', 'Six-nine (6/9)'),
-  'sus2': tr('Suspendida 2.ª', 'Suspended 2nd'),
-  'sus4': tr('Suspendida 4.ª', 'Suspended 4th'),
-  '7sus4': tr('Séptima suspendida 4.ª', 'Seventh suspended 4th'),
-  'dim': tr('Disminuido', 'Diminished'),
-  'dim7': tr('Disminuido séptima', 'Diminished seventh'),
-  'm7b5': tr('Semidisminuido (m7b5)', 'Half-diminished (m7b5)'),
-  'aug': tr('Aumentado', 'Augmented'),
-  'aug7': tr('Aumentado séptima', 'Augmented seventh'),
-  'add9': tr('Añadida novena', 'Added ninth'),
-  '9': tr('Novena dominante', 'Dominant ninth'),
-  'm9': tr('Menor novena', 'Minor ninth'),
-  'maj9': tr('Mayor novena', 'Major ninth'),
-  '11': tr('Oncena dominante', 'Dominant eleventh'),
-  'm11': tr('Menor oncena', 'Minor eleventh'),
-  'maj11': tr('Mayor oncena', 'Major eleventh'),
-  '13': tr('Trecena dominante', 'Dominant thirteenth'),
-  'm13': tr('Menor trecena', 'Minor thirteenth'),
-  'maj13': tr('Mayor trecena', 'Major thirteenth'),
-  '7b5': tr('Séptima con quinta bemol', 'Seventh flat five'),
-  '7b9': tr('Séptima con novena bemol', 'Seventh flat nine'),
-  '7#9': tr('Séptima con novena sostenida', 'Seventh sharp nine'),
+  'maj': tr('Mayor', 'Major', '메이저'),
+  'm': tr('Menor', 'Minor', '마이너'),
+  '7': tr('Séptima dominante', 'Dominant seventh', '도미넌트 세븐'),
+  'maj7': tr('Mayor séptima', 'Major seventh', '메이저 세븐'),
+  'm7': tr('Menor séptima', 'Minor seventh', '마이너 세븐'),
+  'mMaj7': tr('Menor con séptima mayor', 'Minor major seventh', '마이너 메이저 세븐'),
+  '6': tr('Sexta', 'Sixth', '식스'),
+  'm6': tr('Menor sexta', 'Minor sixth', '마이너 식스'),
+  '69': tr('Sexta novena (6/9)', 'Six-nine (6/9)', '식스 나인 (6/9)'),
+  'sus2': tr('Suspendida 2.ª', 'Suspended 2nd', '서스펜디드 2 (sus2)'),
+  'sus4': tr('Suspendida 4.ª', 'Suspended 4th', '서스펜디드 4 (sus4)'),
+  '7sus4': tr(
+    'Séptima suspendida 4.ª',
+    'Seventh suspended 4th',
+    '서스펜디드 세븐 (7sus4)',
+  ),
+  'dim': tr('Disminuido', 'Diminished', '디미니시드'),
+  'dim7': tr('Disminuido séptima', 'Diminished seventh', '디미니시드 세븐'),
+  'm7b5': tr(
+    'Semidisminuido (m7b5)',
+    'Half-diminished (m7b5)',
+    '하프 디미니시드 (m7b5)',
+  ),
+  'aug': tr('Aumentado', 'Augmented', '어그먼티드'),
+  'aug7': tr('Aumentado séptima', 'Augmented seventh', '어그먼티드 세븐'),
+  'add9': tr('Añadida novena', 'Added ninth', '애드 나인'),
+  '9': tr('Novena dominante', 'Dominant ninth', '도미넌트 나인'),
+  'm9': tr('Menor novena', 'Minor ninth', '마이너 나인'),
+  'maj9': tr('Mayor novena', 'Major ninth', '메이저 나인'),
+  '11': tr('Oncena dominante', 'Dominant eleventh', '도미넌트 일레븐'),
+  'm11': tr('Menor oncena', 'Minor eleventh', '마이너 일레븐'),
+  'maj11': tr('Mayor oncena', 'Major eleventh', '메이저 일레븐'),
+  '13': tr('Trecena dominante', 'Dominant thirteenth', '도미넌트 서틴'),
+  'm13': tr('Menor trecena', 'Minor thirteenth', '마이너 서틴'),
+  'maj13': tr('Mayor trecena', 'Major thirteenth', '메이저 서틴'),
+  '7b5': tr('Séptima con quinta bemol', 'Seventh flat five', '세븐 플랫 파이브 (7b5)'),
+  '7b9': tr('Séptima con novena bemol', 'Seventh flat nine', '세븐 플랫 나인 (7b9)'),
+  '7#9': tr(
+    'Séptima con novena sostenida',
+    'Seventh sharp nine',
+    '세븐 샵 나인 (7#9)',
+  ),
   'maj7#11': tr(
     'Mayor séptima con oncena sostenida',
     'Major seventh sharp eleven',
+    '메이저 세븐 샵 일레븐',
   ),
 };
 
@@ -432,7 +445,7 @@ class Barre {
 sealed class Voicing {
   const Voicing(this._label);
   final String _label;
-  String get label => spanish ? _label : _labelEn(_label);
+  String get label => spanish || korean ? _label : _labelEn(_label);
 }
 
 /// Posición en el mástil: traste por cuerda (-1 apagada, 0 al aire, n absoluto) y
@@ -458,10 +471,10 @@ class FretVoicing extends Voicing {
   /// «Abierto», «Cejilla 3.ª», «Traste 5».
   String get positionLabel {
     final p = position;
-    if (p == 0) return tr('Abierto', 'Open');
+    if (p == 0) return tr('Abierto', 'Open', '오픈');
     return barres.any((b) => b.fret == p)
-        ? tr('Cejilla $p.ª', 'Barre at fret $p')
-        : tr('Traste $p', 'Fret $p');
+        ? tr('Cejilla $p.ª', 'Barre at fret $p', '바레 $p프렛')
+        : tr('Traste $p', 'Fret $p', '$p프렛');
   }
 
   /// Ventana de trastes que se dibuja: desde la cejuela si cabe, si no desde el más bajo.
@@ -481,16 +494,29 @@ class FretVoicing extends Voicing {
     final parts = [
       for (final (i, f) in frets.indexed)
         f < 0
-            ? tr('${n - i}.ª apagada', 'string ${n - i} muted')
+            ? tr(
+                '${n - i}.ª apagada',
+                'string ${n - i} muted',
+                '${n - i}번 줄 뮤트',
+              )
             : f == 0
-            ? tr('${n - i}.ª al aire', 'string ${n - i} open')
-            : tr('${n - i}.ª traste $f', 'string ${n - i} fret $f'),
+            ? tr(
+                '${n - i}.ª al aire',
+                'string ${n - i} open',
+                '${n - i}번 줄 개방현',
+              )
+            : tr(
+                '${n - i}.ª traste $f',
+                'string ${n - i} fret $f',
+                '${n - i}번 줄 $f프렛',
+              ),
     ];
     final b = barres.isEmpty
         ? ''
         : tr(
             ', cejilla en traste ${barres.first.fret}',
             ', barre at fret ${barres.first.fret}',
+            ', 바레 ${barres.first.fret}프렛',
           );
     return '${inst.label}: ${parts.join(', ')}$b';
   }
@@ -510,7 +536,7 @@ class KeyVoicing extends Voicing {
 
   String describe() =>
       'Piano: ${notes.map(midiToNoteLabel).join(', ')}'
-      '${leftHand.isEmpty ? '' : tr('; izquierda ', '; left hand ') + leftHand.map(midiToNoteLabel).join(', ')}';
+      '${leftHand.isEmpty ? '' : tr('; izquierda ', '; left hand ', '; 왼손 ') + leftHand.map(midiToNoteLabel).join(', ')}';
 }
 
 typedef _S = FretVoicing;
@@ -728,10 +754,15 @@ List<ShapeEntry> _generateVoicings(
         ShapeSource.generated,
         _fretting(
           fr.contains(0)
-              ? tr('Calculado · posición abierta', 'Computed · open position')
+              ? tr(
+                  'Calculado · posición abierta',
+                  'Computed · open position',
+                  '자동 계산 · 오픈 포지션',
+                )
               : tr(
                   'Calculado · traste ${fr.where((f) => f > 0).reduce(math.min)}',
                   'Computed · fret ${fr.where((f) => f > 0).reduce(math.min)}',
+                  '자동 계산 · ${fr.where((f) => f > 0).reduce(math.min)}프렛',
                 ),
           fr,
         ),
@@ -965,7 +996,10 @@ KeyVoicing? _keyboardStack(int rootPc, String quality, int? bassPc) {
   if (!sounding.contains(rootPc) || !required.every(sounding.contains)) {
     return null;
   }
-  return KeyVoicing(tr('Posición fundamental', 'Root position'), notes);
+  return KeyVoicing(
+    tr('Posición fundamental', 'Root position', '근음 포지션'),
+    notes,
+  );
 }
 
 List<ShapeEntry> _keyboardVoicings(
@@ -981,8 +1015,8 @@ List<ShapeEntry> _keyboardVoicings(
   final out = <ShapeEntry>[];
   final seen = <String>{};
   for (final (open, label) in [
-    (false, tr('Bajo + acorde', 'Bass + chord')),
-    (true, tr('Abierta', 'Open')),
+    (false, tr('Bajo + acorde', 'Bass + chord', '베이스 + 코드')),
+    (true, tr('Abierta', 'Open', '오픈')),
   ]) {
     if (out.length >= math.min(2, math.max(1, limit))) break;
     final left = _leftHand(rootPc, quality, bassPc, open);
@@ -1031,10 +1065,12 @@ List<ShapeEntry> _bassNotes(int pc, FretInstrument inst) => [
               ? tr(
                   'Cuerda ${inst.stringCount - s} al aire',
                   'String ${inst.stringCount - s} open',
+                  '${inst.stringCount - s}번 줄 개방현',
                 )
               : tr(
                   'Cuerda ${inst.stringCount - s} · traste $f',
                   'String ${inst.stringCount - s} · fret $f',
+                  '${inst.stringCount - s}번 줄 · $f프렛',
                 ),
           [for (var i = 0; i < inst.stringCount; i++) i == s ? f : -1],
           [
@@ -1103,7 +1139,7 @@ ChordResolution? resolveChord(
   final p = parseChordLabel(label);
   if (p == null) return null;
   final key =
-      '$spanish|${instrument.name}|${p.rootPc}:${p.quality}:${p.bassPc ?? ''}|$maxVariants';
+      '$spanish|$korean|${instrument.name}|${p.rootPc}:${p.quality}:${p.bassPc ?? ''}|$maxVariants';
   return _cache[key] ??= _resolve(p, instrument, maxVariants);
 }
 

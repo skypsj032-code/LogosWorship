@@ -1,5 +1,5 @@
 name: open_stems
-description: "Separador de pistas libre y en el teléfono"
+description: "LogosWorship (로고스 워십) — 예배 반주(MR) · 멀티트랙 라이브 플레이어. Fork of arielwanted/stemo (GPL-3.0)."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev

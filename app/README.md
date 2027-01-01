@@ -1,6 +1,7 @@
-# open_stems
+# LogosWorship (로고스 워십) — app Flutter
 
-Separador de pistas libre y en el teléfono
+코드상의 패키지 이름은 원작과 같은 `open_stems`다(가져오기·네이티브 연동 경로 유지).
+자세한 내용은 저장소 루트의 [README.md](../README.md)를 참고한다.
 
 ## Getting Started
 

@@ -2,7 +2,7 @@
     <!-- Solo para descargar los modelos (con huella SHA-256); las canciones nunca salen del teléfono. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <application
-        android:label="Stemo"
+        android:label="LogosWorship"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

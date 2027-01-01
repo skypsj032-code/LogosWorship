@@ -78,12 +78,17 @@ class _ModelsScreenState extends State<ModelsScreen> {
       } on PlatformException catch (e) {
         _errors[m.file] =
             e.message ??
-            tr('No se pudo comprobar el archivo', 'Couldn\'t verify the file');
+            tr(
+              'No se pudo comprobar el archivo',
+              'Couldn\'t verify the file',
+              '파일을 확인하지 못했어요',
+            );
         _queue.clear();
       } on FileSystemException catch (e) {
         _errors[m.file] = tr(
           'No se pudo guardar: ${e.message}',
           'Couldn\'t save: ${e.message}',
+          '저장하지 못했어요: ${e.message}',
         );
         _queue.clear();
       }
@@ -100,22 +105,25 @@ class _ModelsScreenState extends State<ModelsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(tr('¿Quitar ${m.title}?', 'Remove ${m.title}?')),
+        title: Text(
+          tr('¿Quitar ${m.title}?', 'Remove ${m.title}?', '${m.title} 삭제할까요?'),
+        ),
         content: Text(
           tr(
             'Se liberan ${_mb(m.bytes)}. Puedes volver a descargarlo cuando quieras.',
             'Frees ${_mb(m.bytes)}. You can download it again any time.',
+            '${_mb(m.bytes)}가 비워져요. 필요할 때 다시 내려받을 수 있어요.',
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: Text(tr('Cancelar', 'Cancel')),
+            child: Text(tr('Cancelar', 'Cancel', '취소')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
             style: TextButton.styleFrom(foregroundColor: Palette.danger),
-            child: Text(tr('Quitar', 'Remove')),
+            child: Text(tr('Quitar', 'Remove', '삭제')),
           ),
         ],
       ),
@@ -130,18 +138,18 @@ class _ModelsScreenState extends State<ModelsScreen> {
     if (_active == m) {
       return TextButton(
         onPressed: () => _handle?.cancel(),
-        child: Text(tr('Parar', 'Stop')),
+        child: Text(tr('Parar', 'Stop', '중지')),
       );
     }
     if (_queue.contains(m)) {
       return Text(
-        tr('En cola', 'Queued'),
+        tr('En cola', 'Queued', '대기 중'),
         style: TextStyle(color: Palette.muted),
       );
     }
     if (_store.installed(m)) {
       return IconButton(
-        tooltip: tr('Quitar ${m.title}', 'Remove ${m.title}'),
+        tooltip: tr('Quitar ${m.title}', 'Remove ${m.title}', '${m.title} 삭제'),
         onPressed: _active == null ? () => _delete(m) : null,
         icon: const Icon(Icons.delete_outline),
       );
@@ -150,7 +158,9 @@ class _ModelsScreenState extends State<ModelsScreen> {
     return OutlinedButton(
       onPressed: () => _enqueue([m]),
       child: Text(
-        partial > 0 ? tr('Seguir', 'Resume') : tr('Descargar', 'Download'),
+        partial > 0
+            ? tr('Seguir', 'Resume', '이어받기')
+            : tr('Descargar', 'Download', '다운로드'),
       ),
     );
   }
@@ -168,7 +178,7 @@ class _ModelsScreenState extends State<ModelsScreen> {
         if (!didPop) Navigator.pop(context, _changed);
       },
       child: Scaffold(
-        appBar: AppBar(title: Text(tr('Modelos', 'Models'))),
+        appBar: AppBar(title: Text(tr('Modelos', 'Models', '모델'))),
         body: ListView(
           children: [
             Padding(
@@ -179,6 +189,7 @@ class _ModelsScreenState extends State<ModelsScreen> {
                       'una sola vez (mejor con Wi-Fi) y se comprueba su huella SHA-256 '
                       'antes de usarlos. Tus canciones nunca se envían a ningún sitio.',
                   'The models do all the work on your phone. They\'re downloaded only once (Wi-Fi recommended) and their SHA-256 hash is checked before use. Your songs are never sent anywhere.',
+                  '모델이 휴대폰 안에서 모든 작업을 해요. 한 번만 내려받고(Wi-Fi 권장) 쓰기 전에 SHA-256 지문을 확인해요. 곡은 어디로도 전송되지 않아요.',
                 ),
                 style: t.bodyMedium?.copyWith(color: Palette.muted),
               ),
@@ -194,6 +205,7 @@ class _ModelsScreenState extends State<ModelsScreen> {
                       'Descargar lo básico · '
                           '${_mb(missingBasics.fold(0, (a, m) => a + m.bytes))}',
                       'Download the basics · ${_mb(missingBasics.fold(0, (a, m) => a + m.bytes))}',
+                      '기본 모델 다운로드 · ${_mb(missingBasics.fold(0, (a, m) => a + m.bytes))}',
                     ),
                   ),
                 ),
@@ -217,10 +229,12 @@ class _ModelsScreenState extends State<ModelsScreen> {
                                   ? tr(
                                       'Comprobando la huella…',
                                       'Checking the hash…',
+                                      '지문 확인 중…',
                                     )
                                   : tr(
                                       '${_mb(_done)} de ${_mb(m.bytes)}',
                                       '${_mb(_done)} of ${_mb(m.bytes)}',
+                                      '${_mb(m.bytes)} 중 ${_mb(_done)}',
                                     ),
                               style: TextStyle(
                                 color: Palette.muted,
@@ -233,7 +247,8 @@ class _ModelsScreenState extends State<ModelsScreen> {
                     : Text(
                         [
                           '${m.title} · ${_mb(m.bytes)}',
-                          if (_store.installed(m)) tr('Instalado', 'Installed'),
+                          if (_store.installed(m))
+                            tr('Instalado', 'Installed', '설치됨'),
                           if (_errors[m.file] != null) _errors[m.file]!,
                         ].join(' · '),
                         style: TextStyle(

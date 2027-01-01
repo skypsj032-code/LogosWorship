@@ -18,6 +18,7 @@ import 'engine/song_mix.dart';
 import 'engine/stem_player.dart';
 import 'ui/chord_diagram.dart';
 import 'ui/palette.dart';
+import 'worship_presets.dart';
 
 /// Reproductor en 5 pestañas: Mezcla (focos por pista), Letra, Acordes, Diagramas y En vivo.
 /// El transporte (forma de onda, −5 / reproducir / +5, velocidad, tono, bucle) queda fijo abajo.
@@ -62,7 +63,11 @@ Widget _resetButton(
 }) {
   final pct = (start * 100).round();
   return IconButton(
-    tooltip: tr('$name: volver a $pct %', '$name: back to $pct %'),
+    tooltip: tr(
+      '$name: volver a $pct %',
+      '$name: back to $pct %',
+      '$name: $pct %로 되돌리기',
+    ),
     constraints: const BoxConstraints.tightFor(width: 44, height: 44),
     padding: EdgeInsets.zero,
     iconSize: 22,
@@ -347,6 +352,139 @@ class _MixerScreenState extends State<MixerScreen> {
     });
   }
 
+  String _presetLabel(WorshipPreset p) => switch (p) {
+    WorshipPreset.fullBand => tr('Banda completa', 'Full band', '풀밴드'),
+    WorshipPreset.medium => tr('Medio', 'Medium', '미디엄'),
+    WorshipPreset.keysGuitar => tr(
+      'Teclado + guitarra',
+      'Keys + guitar',
+      '건반+기타',
+    ),
+    WorshipPreset.keysOnly => tr('Solo teclado', 'Keys only', '건반만'),
+  };
+
+  String _presetAbout(WorshipPreset p) => switch (p) {
+    WorshipPreset.fullBand => tr(
+      'Todo el acompañamiento a su volumen normal; la voz, apagada',
+      'All backing tracks at their normal volume; vocals off',
+      '모든 반주 트랙을 기본 볼륨으로 켜고 보컬은 꺼요',
+    ),
+    WorshipPreset.medium => tr(
+      'Un poco más suave: batería y guitarra más bajas',
+      'A bit softer: drums and guitar turned down',
+      '드럼과 기타를 낮춘 중간 세기의 반주',
+    ),
+    WorshipPreset.keysGuitar => tr(
+      'Sin batería ni bajo: teclado, guitarra y demás acompañamiento',
+      'No drums or bass: keys, guitar and other backing',
+      '드럼·베이스는 끄고 건반·기타·그 외 반주만',
+    ),
+    WorshipPreset.keysOnly => tr(
+      'Solo teclado: sin batería, bajo ni guitarra',
+      'Keys only: no drums, bass or guitar',
+      '건반만 잔잔하게: 드럼·베이스·기타는 꺼요',
+    ),
+  };
+
+  /// Por qué una tarjeta del preset está apagada.
+  String _presetOff(WorshipPreset p) => p == WorshipPreset.keysOnly
+      ? tr(
+          'Esta canción no tiene pista de teclado',
+          'This song has no keys track',
+          '이 곡에는 건반 트랙이 없어요',
+        )
+      : tr(
+          'No hay pistas de acompañamiento que este ajuste pueda usar',
+          'No backing tracks this preset can use',
+          '이 프리셋으로 켤 수 있는 반주 트랙이 없어요',
+        );
+
+  /// Aplica un preset de una vez: cada pista de acompañamiento se enciende con su volumen y
+  /// la voz se apaga (según el preset). El clic y la guía nunca se tocan.
+  void _applyPreset(WorshipPreset preset) {
+    final stems = _player?.stems;
+    if (stems == null) return;
+    final plan = buildPresetPlan(preset, stems);
+    if (plan == null) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _solo.clear();
+      for (final e in plan.targets.entries) {
+        final target = e.value;
+        // clic y guía: nunca se tocan (su salida al público sigue en 0)
+        if (target.audible == null) continue;
+        if (target.audible!) {
+          _muted.remove(e.key);
+          _volume[e.key] = target.gain ?? 1;
+        } else {
+          _muted.add(e.key);
+        }
+      }
+      _applyGains();
+    });
+  }
+
+  /// Un toque para cambiar la formación del acompañamiento (MR).
+  Widget _presetBar() {
+    final stems = _player?.stems ?? const <Stem>[];
+    final small = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: Palette.muted);
+    final plans = {
+      for (final p in WorshipPreset.values) p: buildPresetPlan(p, stems),
+    };
+    final active = [
+      for (final p in WorshipPreset.values)
+        if (plans[p] != null &&
+            isPresetActive(
+              plans[p]!,
+              muted: _muted,
+              volume: _volume,
+              solo: _solo,
+            ))
+          p,
+    ];
+    final caption = active.isEmpty
+        ? tr(
+            'Cambia la formación del acompañamiento con un toque',
+            'Switch the backing arrangement with one tap',
+            '한 번 눌러 반주 구성을 바꿔요',
+          )
+        : _presetAbout(active.first);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final p in WorshipPreset.values)
+                Tooltip(
+                  message: plans[p] == null ? _presetOff(p) : _presetAbout(p),
+                  child: ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(_presetLabel(p)),
+                    selected: active.contains(p),
+                    onSelected: plans[p] == null
+                        ? null
+                        : (_) => _applyPreset(p),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            caption,
+            style: small,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
+
   // Si la pantalla se apaga, la app se oculta y la canción se pausa: en directo no puede pasar.
   void _keepScreenOn(bool on) =>
       _platform.invokeMethod<void>('keepScreenOn', {'on': on}).ignore();
@@ -404,7 +542,11 @@ class _MixerScreenState extends State<MixerScreen> {
   String? _setB() {
     final now = _player!.position;
     if (_loopA == null || now <= _loopA! + const Duration(milliseconds: 200)) {
-      return tr('Pon antes el inicio (A)', 'Set the start (A) first');
+      return tr(
+        'Pon antes el inicio (A)',
+        'Set the start (A) first',
+        '먼저 시작 지점(A)을 잡아 주세요',
+      );
     }
     setState(() => _loopB = now);
     _player!
@@ -468,6 +610,7 @@ class _MixerScreenState extends State<MixerScreen> {
       _tapMsg = tr(
         '${_taps.length} de 3… sigue tocando en cada 1',
         '${_taps.length} of 3… keep tapping on every 1',
+        '3번 중 ${_taps.length}번… 1박마다 계속 탭하세요',
       );
     } else {
       final mark = grid.markFromTaps(_taps);
@@ -476,6 +619,7 @@ class _MixerScreenState extends State<MixerScreen> {
         _tapMsg = tr(
           'Los toques no cuadran; vuelve a empezar en un 1',
           'The taps don\'t line up; start again on a 1',
+          '박자가 맞지 않아요. 1박부터 다시 시작해 주세요',
         );
       } else {
         final marks = grid.placeMark(mark, _taps.last);
@@ -485,6 +629,7 @@ class _MixerScreenState extends State<MixerScreen> {
           '${mark.beats} pulsos por compás desde '
               '${_fmt(Duration(microseconds: (mark.at * 1e6).round()))}',
           '${mark.beats} beats per bar from ${_fmt(Duration(microseconds: (mark.at * 1e6).round()))}',
+          '${_fmt(Duration(microseconds: (mark.at * 1e6).round()))}부터 한 마디에 ${mark.beats}박',
         );
       }
     }
@@ -502,6 +647,7 @@ class _MixerScreenState extends State<MixerScreen> {
                 tr(
                   'No se pudieron guardar las marcas: $e',
                   'Couldn\'t save the marks: $e',
+                  '표시를 저장하지 못했어요: $e',
                 ),
               ),
             ),
@@ -517,6 +663,7 @@ class _MixerScreenState extends State<MixerScreen> {
     _tapMsg = tr(
       'Compases como los calculó la app',
       'Bars as the app calculated them',
+      '앱이 계산한 기본 마디',
     );
     _useGrid(grid.withMarks(const []));
     _saveMarks(const []);
@@ -534,7 +681,7 @@ class _MixerScreenState extends State<MixerScreen> {
     return [
       if (key != null) transposeChord(key.label, _pitch),
       if (_beats != null) '$_heardBpm BPM',
-      if (_split) tr('Salida dividida', 'Split output'),
+      if (_split) tr('Salida dividida', 'Split output', '분할 출력'),
     ].join(' · ');
   }
 
@@ -588,8 +735,8 @@ class _MixerScreenState extends State<MixerScreen> {
                         valueListenable: Export.busy,
                         builder: (context, busy, _) => IconButton(
                           tooltip: busy
-                              ? tr('Exportando', 'Exporting')
-                              : tr('Exportar', 'Export'),
+                              ? tr('Exportando', 'Exporting', '내보내는 중')
+                              : tr('Exportar', 'Export', '내보내기'),
                           onPressed: busy
                               ? null
                               : () => _sheet(context, _exportSheet),
@@ -608,6 +755,7 @@ class _MixerScreenState extends State<MixerScreen> {
                         tooltip: tr(
                           'Opciones de letra y acordes',
                           'Lyrics and chord options',
+                          '가사·코드 옵션',
                         ),
                         onPressed: () => _sheet(context, _optionsSheet),
                         icon: const Icon(Icons.tune_rounded),
@@ -622,6 +770,7 @@ class _MixerScreenState extends State<MixerScreen> {
                     tr(
                       'No se pudieron abrir las pistas: ${_error ?? ''}',
                       'Couldn\'t open the stems: ${_error ?? ''}',
+                      '트랙을 열지 못했어요: ${_error ?? ''}',
                     ),
                     style: TextStyle(color: Palette.danger),
                   ),
@@ -688,8 +837,9 @@ class _MixerScreenState extends State<MixerScreen> {
       ),
     );
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       children: [
+        _presetBar(),
         for (final s in _player!.stems) ...[
           Row(
             children: [
@@ -707,14 +857,14 @@ class _MixerScreenState extends State<MixerScreen> {
               toggle(
                 s,
                 'S',
-                tr('Solo', 'Solo'),
+                tr('Solo', 'Solo', '솔로'),
                 _solo.contains(s),
                 () => _toggleSolo(s),
               ),
               toggle(
                 s,
                 'M',
-                tr('Silenciar', 'Mute'),
+                tr('Silenciar', 'Mute', '음소거'),
                 !_audible(s),
                 () => _toggleMute(s),
               ),
@@ -745,47 +895,54 @@ class _MixerScreenState extends State<MixerScreen> {
   Widget _mixTab() {
     final rows = _stemRows;
     var order = 0;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-      child: Column(
-        children: [
-          for (final (r, row) in rows.indexed) ...[
-            if (r > 0) const SizedBox(height: 8),
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final (i, s) in row.indexed) ...[
-                    if (i > 0) const SizedBox(width: 8),
-                    Expanded(
-                      child: _StemColumn(
-                        stem: s,
-                        state: _state(s),
-                        volume: _volume[s]!,
-                        level: _meter[s]!,
-                        adjusting: _adjusting == s,
-                        sortKey: (order++).toDouble(),
-                        onTap: () => _toggleMute(s),
-                        onSolo: () => _toggleSolo(s),
-                        onVolume: (v) => _setVolume(s, v),
-                        onAdjusting: (on) => setState(() {
-                          _adjusting = on ? s : null;
-                          _dragHeight = _toFrac(_volume[s]!);
-                        }),
-                        onDrag: (d) {
-                          _dragHeight = (_dragHeight + d).clamp(0.0, 1.0);
-                          _setVolume(s, _fromFrac(_dragHeight));
-                        },
-                      ),
+    return Column(
+      children: [
+        _presetBar(),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Column(
+              children: [
+                for (final (r, row) in rows.indexed) ...[
+                  if (r > 0) const SizedBox(height: 8),
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final (i, s) in row.indexed) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          Expanded(
+                            child: _StemColumn(
+                              stem: s,
+                              state: _state(s),
+                              volume: _volume[s]!,
+                              level: _meter[s]!,
+                              adjusting: _adjusting == s,
+                              sortKey: (order++).toDouble(),
+                              onTap: () => _toggleMute(s),
+                              onSolo: () => _toggleSolo(s),
+                              onVolume: (v) => _setVolume(s, v),
+                              onAdjusting: (on) => setState(() {
+                                _adjusting = on ? s : null;
+                                _dragHeight = _toFrac(_volume[s]!);
+                              }),
+                              onDrag: (d) {
+                                _dragHeight = (_dragHeight + d).clamp(0.0, 1.0);
+                                _setVolume(s, _fromFrac(_dragHeight));
+                              },
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                  ],
+                  ),
                 ],
-              ),
+                const SizedBox(height: 8),
+              ],
             ),
-          ],
-          const SizedBox(height: 8),
-        ],
-      ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -860,13 +1017,18 @@ class _MixerScreenState extends State<MixerScreen> {
       children: [
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: Text(tr('Salida dividida', 'Split output')),
+          title: Text(tr('Salida dividida', 'Split output', '분할 출력')),
           subtitle: Text(
             _split && _playing
-                ? tr('Pausa para desactivarla', 'Pause to turn it off')
+                ? tr(
+                    'Pausa para desactivarla',
+                    'Pause to turn it off',
+                    '끄려면 일시정지',
+                  )
                 : tr(
                     'Izquierda: tus auriculares. Derecha: público, en mono y sin clic.',
                     'Left: your headphones. Right: audience, mono and no click.',
+                    '왼쪽: 내 이어폰. 오른쪽: 회중, 모노, 클릭 없음.',
                   ),
             style: muted,
           ),
@@ -877,14 +1039,26 @@ class _MixerScreenState extends State<MixerScreen> {
         if (!_player!.multitrack)
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: Text(tr('Metrónomo', 'Metronome')),
+            title: Text(tr('Metrónomo', 'Metronome', '메트로놈')),
             subtitle: Text(
               _beatsError ??
                   (_beats == null
-                      ? tr('Calculando pulsos…', 'Finding the beat…')
+                      ? tr(
+                          'Calculando pulsos…',
+                          'Finding the beat…',
+                          '박자 계산 중…',
+                        )
                       : _split
-                      ? tr('Solo en tus auriculares', 'Headphones only')
-                      : tr('Suena en los dos lados', 'Plays on both sides')),
+                      ? tr(
+                          'Solo en tus auriculares',
+                          'Headphones only',
+                          '내 이어폰에서만',
+                        )
+                      : tr(
+                          'Suena en los dos lados',
+                          'Plays on both sides',
+                          '양쪽 모두에서 들려요',
+                        )),
               style: muted,
             ),
             value: _clickOn && _beats != null,
@@ -904,7 +1078,7 @@ class _MixerScreenState extends State<MixerScreen> {
                 ),
               ),
               _resetButton(
-                tr('Metrónomo', 'Metronome'),
+                tr('Metrónomo', 'Metronome', '메트로놈'),
                 _clickVol,
                 (v) => _setClick(volume: v),
               ),
@@ -919,7 +1093,7 @@ class _MixerScreenState extends State<MixerScreen> {
               Expanded(child: Text(s.label)),
               Text(
                 !_audible(s)
-                    ? tr('Silenciada en Mezcla', 'Muted in Mix')
+                    ? tr('Silenciada en Mezcla', 'Muted in Mix', '믹스에서 음소거됨')
                     : _split
                     ? ''
                     : '${(_volume[s]! * 100).round()} %',
@@ -933,14 +1107,14 @@ class _MixerScreenState extends State<MixerScreen> {
                 side(
                   s,
                   _left,
-                  tr('auriculares', 'headphones'),
-                  tr('Auriculares', 'Phones'),
+                  tr('auriculares', 'headphones', '이어폰'),
+                  tr('Auriculares', 'Phones', '이어폰'),
                 ),
                 side(
                   s,
                   _right,
-                  tr('público', 'audience'),
-                  tr('Público', 'Audience'),
+                  tr('público', 'audience', '회중'),
+                  tr('Público', 'Audience', '회중'),
                 ),
               ],
             )
@@ -1004,6 +1178,7 @@ class _MixerScreenState extends State<MixerScreen> {
         tr(
           'No se pudieron reconocer los acordes',
           'Couldn\'t recognize the chords',
+          '코드를 인식하지 못했어요',
         ),
         _chordsError!,
       );
@@ -1017,18 +1192,30 @@ class _MixerScreenState extends State<MixerScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  tr('Escuchando la armonía…', 'Listening to the harmony…'),
+                  tr(
+                    'Escuchando la armonía…',
+                    'Listening to the harmony…',
+                    '화성을 듣는 중…',
+                  ),
                   style: t.titleMedium,
                 ),
                 const SizedBox(height: 12),
                 Semantics(
-                  label: tr('Reconociendo acordes', 'Recognizing chords'),
+                  label: tr(
+                    'Reconociendo acordes',
+                    'Recognizing chords',
+                    '코드 인식 중',
+                  ),
                   value: '${(v * 100).round()} %',
                   child: LinearProgressIndicator(value: v > 0 ? v : null),
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  tr('Solo la primera vez.', 'Only the first time.'),
+                  tr(
+                    'Solo la primera vez.',
+                    'Only the first time.',
+                    '처음 한 번만 계산해요.',
+                  ),
                   textAlign: TextAlign.center,
                   style: t.bodySmall?.copyWith(color: Palette.muted),
                 ),
@@ -1040,10 +1227,11 @@ class _MixerScreenState extends State<MixerScreen> {
     } else if (chart.isEmpty) {
       body = _tabMessage(
         Icons.music_off_outlined,
-        tr('No se oyen acordes', 'No chords heard'),
+        tr('No se oyen acordes', 'No chords heard', '코드가 들리지 않아요'),
         tr(
           'En el bajo y los otros instrumentos no hay armonía clara.',
           'There\'s no clear harmony in the bass and other instruments.',
+          '베이스와 그 외 악기에서 뚜렷한 화성이 들리지 않아요.',
         ),
       );
     }
@@ -1143,7 +1331,7 @@ class _MixerScreenState extends State<MixerScreen> {
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Text(
-                            tr('Después', 'Next'),
+                            tr('Después', 'Next', '다음'),
                             style: t.labelLarge?.copyWith(color: Palette.muted),
                           ),
                           _shapeCard(nextName, width: nextW, dim: true),
@@ -1161,7 +1349,7 @@ class _MixerScreenState extends State<MixerScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          tr('Después', 'Next'),
+                          tr('Después', 'Next', '다음'),
                           style: t.labelLarge?.copyWith(color: Palette.muted),
                         ),
                         const SizedBox(height: 4),
@@ -1172,7 +1360,7 @@ class _MixerScreenState extends State<MixerScreen> {
               ),
             const SizedBox(height: 20),
             Text(
-              tr('En esta canción', 'In this song'),
+              tr('En esta canción', 'In this song', '이 곡에서'),
               style: t.titleSmall?.copyWith(color: Palette.muted),
             ),
             const SizedBox(height: 8),
@@ -1190,15 +1378,18 @@ class _MixerScreenState extends State<MixerScreen> {
                   ? tr(
                       'Raya amarilla: separa las dos manos · punto amarillo: la fundamental',
                       'Yellow line: splits the two hands · yellow dot: the root',
+                      '노란 선: 양손 구분 · 노란 점: 근음',
                     )
                   : _instrument == Instrument.bass
                   ? tr(
                       'La fundamental, o el bajo que pide el cifrado (C/E → E)',
                       'The root, or the bass note the chord symbol asks for (C/E → E)',
+                      '근음, 또는 코드 표기가 요구하는 베이스 음 (C/E → E)',
                     )
                   : tr(
                       'X no se toca · O al aire · número = dedo · toca un diagrama para otra posición',
                       'X don\'t play · O open · number = finger · tap a diagram for another position',
+                      'X = 치지 않음 · O = 개방현 · 숫자 = 손가락 · 다이어그램을 탭하면 다른 포지션',
                     ),
               style: t.bodySmall?.copyWith(color: Palette.muted),
             ),
@@ -1235,7 +1426,7 @@ class _MixerScreenState extends State<MixerScreen> {
       if (entry != null) entry.voicing.label,
       if (count > 1) '${index + 1}/$count',
       if (res != null && !res.bassMatched)
-        tr('sin ese bajo', 'without that bass'),
+        tr('sin ese bajo', 'without that bass', '그 베이스 없이'),
     ].join(' · ');
     final nameStyle = hero
         ? t.displaySmall?.copyWith(
@@ -1252,7 +1443,7 @@ class _MixerScreenState extends State<MixerScreen> {
             height: width * 0.6,
             child: Center(
               child: Text(
-                tr('Sin diagrama', 'No diagram'),
+                tr('Sin diagrama', 'No diagram', '다이어그램 없음'),
                 style: t.bodySmall?.copyWith(color: Palette.muted),
               ),
             ),
@@ -1281,9 +1472,11 @@ class _MixerScreenState extends State<MixerScreen> {
       button: count > 1,
       label:
           '$name${res == null ? '' : ', ${res.qualityLabel}'}'
-          '${now ? tr(', suena ahora', ', playing now') : ''}'
-          '${count > 1 ? tr(', posición ${index + 1} de $count', ', position ${index + 1} of $count') : ''}',
-      onTapHint: count > 1 ? tr('otra posición', 'another position') : null,
+          '${now ? tr(', suena ahora', ', playing now', ', 지금 재생 중') : ''}'
+          '${count > 1 ? tr(', posición ${index + 1} de $count', ', position ${index + 1} of $count', ', ${index + 1}/$count번째 자리') : ''}',
+      onTapHint: count > 1
+          ? tr('otra posición', 'another position', '다른 포지션')
+          : null,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: count > 1 ? () => _nextVariant(name) : null,
@@ -1339,26 +1532,29 @@ class _MixerScreenState extends State<MixerScreen> {
     segments: [
       ButtonSegment(
         value: ChordLevel.triads,
-        label: Text(tr('Sencillos', 'Simple')),
+        label: Text(tr('Sencillos', 'Simple', '기본')),
         tooltip: tr(
           'Solo mayores y menores, sin acordes de paso',
           'Only majors and minors, no passing chords',
+          '메이저·마이너만, 지나가는 코드 제외',
         ),
       ),
       ButtonSegment(
         value: ChordLevel.sevenths,
-        label: Text(tr('Con 7.ª', 'With 7ths')),
+        label: Text(tr('Con 7.ª', 'With 7ths', '7th 포함')),
         tooltip: tr(
           'Mayores, menores y séptimas, sin acordes de paso',
           'Majors, minors and sevenths, no passing chords',
+          '메이저·마이너·세븐만, 지나가는 코드 제외',
         ),
       ),
       ButtonSegment(
         value: ChordLevel.all,
-        label: Text(tr('Todos', 'All')),
+        label: Text(tr('Todos', 'All', '전체')),
         tooltip: tr(
           'Todo lo que se reconoció, también los de paso',
           'Everything that was recognized, passing chords too',
+          '인식된 코드 전부, 지나가는 코드까지',
         ),
       ),
     ],
@@ -1412,8 +1608,8 @@ class _MixerScreenState extends State<MixerScreen> {
           child: Semantics(
             liveRegion: true,
             label:
-                '${playing == null ? tr('Viene ${curName ?? 'nada'}', 'Next ${curName ?? 'nothing'}') : tr('Suena $curName', 'Playing $curName')}'
-                '${nextName == null ? '' : tr(', después $nextName', ', then $nextName')}',
+                '${playing == null ? tr('Viene ${curName ?? 'nada'}', 'Next ${curName ?? 'nothing'}', '다음 ${curName ?? '없음'}') : tr('Suena $curName', 'Playing $curName', '$curName 재생 중')}'
+                '${nextName == null ? '' : tr(', después $nextName', ', then $nextName', ', 다음 $nextName')}',
             excludeSemantics: true,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -1430,7 +1626,7 @@ class _MixerScreenState extends State<MixerScreen> {
                 if (nextName != null)
                   Flexible(
                     child: Text(
-                      tr('después $nextName', 'then $nextName'),
+                      tr('después $nextName', 'then $nextName', '다음 $nextName'),
                       style: t.bodyMedium?.copyWith(color: Palette.muted),
                     ),
                   ),
@@ -1445,13 +1641,21 @@ class _MixerScreenState extends State<MixerScreen> {
                   beats: now >= 0 ? grid.bars[now].beats : 0,
                   current: grid.beatInBar(sec),
                   label: now >= 0
-                      ? tr('Compás ${now + 1}', 'Bar ${now + 1}')
+                      ? tr(
+                          'Compás ${now + 1}',
+                          'Bar ${now + 1}',
+                          '${now + 1}마디',
+                        )
                       : '',
                 )
               : Text(
                   _beatsError != null
-                      ? tr('Sin compases', 'No bars')
-                      : tr('Buscando los compases…', 'Finding the bars…'),
+                      ? tr('Sin compases', 'No bars', '마디 없음')
+                      : tr(
+                          'Buscando los compases…',
+                          'Finding the bars…',
+                          '마디를 찾는 중…',
+                        ),
                   style: t.bodySmall?.copyWith(color: Palette.muted),
                 ),
         ),
@@ -1647,8 +1851,12 @@ class _MixerScreenState extends State<MixerScreen> {
             const SizedBox(height: 16),
             Text(
               err == null
-                  ? tr('Letra con acordes', 'Lyrics with chords')
-                  : tr('No se pudo sacar la letra', 'Couldn\'t get the lyrics'),
+                  ? tr('Letra con acordes', 'Lyrics with chords', '코드 붙은 가사')
+                  : tr(
+                      'No se pudo sacar la letra',
+                      'Couldn\'t get the lyrics',
+                      '가사를 뽑지 못했어요',
+                    ),
               style: t.titleMedium,
               textAlign: TextAlign.center,
             ),
@@ -1659,6 +1867,7 @@ class _MixerScreenState extends State<MixerScreen> {
                     'Con cada acorde sobre su palabra. Tarda un minuto y se hace '
                         'una sola vez.',
                     'Each chord above its word. Takes about a minute and is done only once.',
+                    '단어 위에 코드를 하나씩 올려요. 1분쯤 걸리고 한 번만 계산해요.',
                   ),
               textAlign: TextAlign.center,
               style: t.bodyMedium?.copyWith(color: Palette.muted),
@@ -1669,8 +1878,8 @@ class _MixerScreenState extends State<MixerScreen> {
               icon: const Icon(Icons.graphic_eq_rounded),
               label: Text(
                 err == null
-                    ? tr('Sacar la letra', 'Get lyrics')
-                    : tr('Reintentar', 'Retry'),
+                    ? tr('Sacar la letra', 'Get lyrics', '가사 추출')
+                    : tr('Reintentar', 'Retry', '다시 시도'),
               ),
             ),
           ],
@@ -1690,12 +1899,16 @@ class _MixerScreenState extends State<MixerScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                tr('Escuchando la voz…', 'Listening to the vocals…'),
+                tr(
+                  'Escuchando la voz…',
+                  'Listening to the vocals…',
+                  '보컬을 듣는 중…',
+                ),
                 style: t.titleMedium,
               ),
               const SizedBox(height: 12),
               Semantics(
-                label: tr('Sacando la letra', 'Getting the lyrics'),
+                label: tr('Sacando la letra', 'Getting the lyrics', '가사 추출 중'),
                 value: '${(v * 100).round()} %',
                 child: LinearProgressIndicator(value: v > 0 ? v : null),
               ),
@@ -1704,6 +1917,7 @@ class _MixerScreenState extends State<MixerScreen> {
                 tr(
                   'Alrededor de un minuto; puedes seguir escuchando.',
                   'About a minute; you can keep listening.',
+                  '약 1분 정도 걸려요. 그동안에도 계속 들을 수 있어요.',
                 ),
                 textAlign: TextAlign.center,
                 style: t.bodySmall?.copyWith(color: Palette.muted),
@@ -1720,16 +1934,17 @@ class _MixerScreenState extends State<MixerScreen> {
       Expanded(
         child: _tabMessage(
           Icons.voice_over_off_outlined,
-          tr('No se oye letra', 'No lyrics heard'),
+          tr('No se oye letra', 'No lyrics heard', '가사가 들리지 않아요'),
           tr(
             'La pista de voz está casi vacía: puede que la canción sea instrumental.',
             'The vocal stem is almost empty: the song may be instrumental.',
+            '보컬 트랙이 거의 비어 있어요. 연주곡일 수 있어요.',
           ),
         ),
       ),
       TextButton(
         onPressed: _transcribe,
-        child: Text(tr('Volver a intentarlo', 'Try again')),
+        child: Text(tr('Volver a intentarlo', 'Try again', '다시 해 보기')),
       ),
       const SizedBox(height: 8),
     ],
@@ -1753,7 +1968,13 @@ class _MixerScreenState extends State<MixerScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(tr('No se pudo guardar: $e', 'Couldn\'t save: $e')),
+            content: Text(
+              tr(
+                'No se pudo guardar: $e',
+                'Couldn\'t save: $e',
+                '저장하지 못했어요: $e',
+              ),
+            ),
           ),
         );
       }
@@ -1789,7 +2010,13 @@ class _MixerScreenState extends State<MixerScreen> {
     final edit = TextButton.icon(
       onPressed: () => _editLyrics(l),
       icon: const Icon(Icons.edit_note_rounded),
-      label: Text(tr('Corregir o pegar la letra', 'Edit or paste lyrics')),
+      label: Text(
+        tr(
+          'Corregir o pegar la letra',
+          'Edit or paste lyrics',
+          '가사 고치기 또는 붙여넣기',
+        ),
+      ),
     );
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
@@ -1816,10 +2043,12 @@ class _MixerScreenState extends State<MixerScreen> {
                   ? tr(
                       'Corregida a mano; los tiempos salen de la voz.',
                       'Edited by hand; timings come from the vocals.',
+                      '직접 고친 가사예요. 박자는 보컬에서 뽑아요.',
                     )
                   : tr(
                       'Sacada de la voz: puede tener errores.',
                       'Taken from the vocals: may contain mistakes.',
+                      '보컬에서 뽑은 가사예요. 틀린 부분이 있을 수 있어요.',
                     ),
               style: t.bodySmall?.copyWith(color: Palette.muted),
             ),
@@ -1833,7 +2062,11 @@ class _MixerScreenState extends State<MixerScreen> {
                 TextButton(
                   onPressed: _restoreLyrics,
                   child: Text(
-                    tr('Volver a la de la voz', 'Restore the vocal version'),
+                    tr(
+                      'Volver a la de la voz',
+                      'Restore the vocal version',
+                      '보컬 추출본으로 되돌리기',
+                    ),
                   ),
                 ),
             ],
@@ -1865,8 +2098,8 @@ class _MixerScreenState extends State<MixerScreen> {
       key: key,
       button: true,
       label:
-          '${line.text}${names.isEmpty ? '' : tr('. Acordes: $names', '. Chords: $names')}',
-      onTapHint: tr('ir a esta línea', 'go to this line'),
+          '${line.text}${names.isEmpty ? '' : tr('. Acordes: $names', '. Chords: $names', '. 코드: $names')}',
+      onTapHint: tr('ir a esta línea', 'go to this line', '이 가사로 이동'),
       excludeSemantics: true,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -1949,10 +2182,11 @@ class _MixerScreenState extends State<MixerScreen> {
         children: [
           Semantics(
             slider: true,
-            label: tr('Posición', 'Position'),
+            label: tr('Posición', 'Position', '위치'),
             value: tr(
               '${_fmt(shown)} de ${_fmt(p.duration)}',
               '${_fmt(shown)} of ${_fmt(p.duration)}',
+              '${_fmt(shown)} / ${_fmt(p.duration)}',
             ),
             increasedValue: _fmt(shown + const Duration(seconds: 5)),
             decreasedValue: _fmt(shown - const Duration(seconds: 5)),
@@ -2004,7 +2238,7 @@ class _MixerScreenState extends State<MixerScreen> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               IconButton(
-                tooltip: tr('Atrás 5 segundos', 'Back 5 seconds'),
+                tooltip: tr('Atrás 5 segundos', 'Back 5 seconds', '5초 뒤로'),
                 iconSize: 26,
                 style: IconButton.styleFrom(
                   minimumSize: const Size(44, 44),
@@ -2022,8 +2256,8 @@ class _MixerScreenState extends State<MixerScreen> {
                   minimumSize: const Size(56, 56),
                 ),
                 tooltip: _playing
-                    ? tr('Pausa', 'Pause')
-                    : tr('Reproducir', 'Play'),
+                    ? tr('Pausa', 'Pause', '일시정지')
+                    : tr('Reproducir', 'Play', '재생'),
                 onPressed: _togglePlay,
                 icon: Icon(
                   _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
@@ -2031,7 +2265,11 @@ class _MixerScreenState extends State<MixerScreen> {
               ),
               const SizedBox(width: 24),
               IconButton(
-                tooltip: tr('Adelante 5 segundos', 'Forward 5 seconds'),
+                tooltip: tr(
+                  'Adelante 5 segundos',
+                  'Forward 5 seconds',
+                  '5초 앞으로',
+                ),
                 iconSize: 26,
                 style: IconButton.styleFrom(
                   minimumSize: const Size(44, 44),
@@ -2047,18 +2285,23 @@ class _MixerScreenState extends State<MixerScreen> {
             children: [
               _Tool(
                 value: '$_tempoPct %',
-                label: tr('Velocidad', 'Speed'),
-                semantic: tr('Velocidad $_tempoPct %', 'Speed $_tempoPct %'),
+                label: tr('Velocidad', 'Speed', '속도'),
+                semantic: tr(
+                  'Velocidad $_tempoPct %',
+                  'Speed $_tempoPct %',
+                  '속도 $_tempoPct %',
+                ),
                 changed: _tempoPct != 100,
                 onTap: () => _sheet(context, _tempoSheet),
               ),
               const SizedBox(width: 8),
               _Tool(
                 value: _pitchText,
-                label: tr('Tono', 'Pitch'),
+                label: tr('Tono', 'Pitch', '키'),
                 semantic: tr(
                   'Tono $_pitchText semitonos',
                   'Pitch $_pitchText semitones',
+                  '키 $_pitchText 반음',
                 ),
                 changed: _pitch != 0,
                 onTap: () => _sheet(context, _pitchSheet),
@@ -2066,13 +2309,18 @@ class _MixerScreenState extends State<MixerScreen> {
               const SizedBox(width: 8),
               _Tool(
                 value: loopOn ? (_loopB == null ? 'A…' : 'A–B') : 'A–B',
-                label: tr('Bucle', 'Loop'),
+                label: tr('Bucle', 'Loop', '반복'),
                 semantic: loopOn
                     ? tr(
-                        'Bucle de ${_fmt(_loopA!)} a ${_loopB == null ? tr('sin final', 'no end') : _fmt(_loopB!)}',
-                        'Loop from ${_fmt(_loopA!)} to ${_loopB == null ? tr('sin final', 'no end') : _fmt(_loopB!)}',
+                        'Bucle de ${_fmt(_loopA!)} a ${_loopB == null ? tr('sin final', 'no end', '끝없이') : _fmt(_loopB!)}',
+                        'Loop from ${_fmt(_loopA!)} to ${_loopB == null ? tr('sin final', 'no end', '끝없이') : _fmt(_loopB!)}',
+                        '${_fmt(_loopA!)}부터 ${_loopB == null ? tr('sin final', 'no end', '끝없이') : _fmt(_loopB!)}까지 반복',
                       )
-                    : tr('Bucle A-B, sin activar', 'A-B loop, off'),
+                    : tr(
+                        'Bucle A-B, sin activar',
+                        'A-B loop, off',
+                        'A-B 반복, 꺼짐',
+                      ),
                 changed: loopOn,
                 onTap: () => _sheet(context, _loopSheet),
               ),
@@ -2082,31 +2330,38 @@ class _MixerScreenState extends State<MixerScreen> {
                   value: _beats == null
                       ? (_beatsError == null ? '…' : '—')
                       : '$_heardBpm',
-                  label: tr('Metrónomo', 'Metronome'),
+                  label: tr('Metrónomo', 'Metronome', '메트로놈'),
                   semantic: _beats == null
                       ? (_beatsError == null
                             ? tr(
                                 'Metrónomo, calculando los pulsos',
                                 'Metronome, calculating beats',
+                                '메트로놈, 박자 계산 중',
                               )
                             : tr(
                                 'Metrónomo, no disponible',
                                 'Metronome, not available',
+                                '메트로놈 사용 불가',
                               ))
                       : _clickOn || _visualOn
                       ? tr(
                           'Metrónomo ${_clickOn && _visualOn
-                              ? tr('con sonido y visual', 'with sound and light')
+                              ? tr('con sonido y visual', 'with sound and light', '소리와 불빛')
                               : _clickOn
-                              ? tr('con sonido', 'with sound')
-                              : tr('visual', 'light only')}, $_heardBpm pulsos por minuto',
+                              ? tr('con sonido', 'with sound', '소리 켬')
+                              : tr('visual', 'light only', '불빛만')}, $_heardBpm pulsos por minuto',
                           'Metronome ${_clickOn && _visualOn
-                              ? tr('con sonido y visual', 'with sound and light')
+                              ? tr('con sonido y visual', 'with sound and light', '소리와 불빛')
                               : _clickOn
-                              ? tr('con sonido', 'with sound')
-                              : tr('visual', 'light only')}, $_heardBpm beats per minute',
+                              ? tr('con sonido', 'with sound', '소리 켬')
+                              : tr('visual', 'light only', '불빛만')}, $_heardBpm beats per minute',
+                          '메트로놈 ${_clickOn && _visualOn
+                              ? tr('con sonido y visual', 'with sound and light', '소리와 불빛')
+                              : _clickOn
+                              ? tr('con sonido', 'with sound', '소리 켬')
+                              : tr('visual', 'light only', '불빛만')}, 분당 $_heardBpm박',
                         )
-                      : tr('Metrónomo apagado', 'Metronome off'),
+                      : tr('Metrónomo apagado', 'Metronome off', '메트로놈 꺼짐'),
                   changed: _beats != null && (_clickOn || _visualOn),
                   onTap: () {
                     if (_beats != null) {
@@ -2122,10 +2377,12 @@ class _MixerScreenState extends State<MixerScreen> {
                                 ? tr(
                                     'Calculando los pulsos de la canción…',
                                     'Calculating the song\'s beats…',
+                                    '곡의 박자를 계산하는 중…',
                                   )
                                 : tr(
                                     'No se encontraron los pulsos',
                                     'No beats found',
+                                    '박자를 찾지 못했어요',
                                   ),
                           ),
                         ),
@@ -2157,7 +2414,7 @@ class _MixerScreenState extends State<MixerScreen> {
     // Encendida del todo 0,1 s y luego se apaga en otros 0,15 s.
     final glow = _playing ? (1 - (since - 0.1) / 0.15).clamp(0.0, 1.0) : 0.0;
     return Semantics(
-      label: tr('Metrónomo visual', 'Visual metronome'),
+      label: tr('Metrónomo visual', 'Visual metronome', '시각 메트로놈'),
       excludeSemantics: true,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -2204,25 +2461,30 @@ class _MixerScreenState extends State<MixerScreen> {
   List<Widget> _exportSheet(VoidCallback refresh) {
     final stems = _player!.stems;
     return [
-      _SheetTitle(tr('Exportar', 'Export'), tr('Archivos WAV', 'WAV files')),
+      _SheetTitle(
+        tr('Exportar', 'Export', '내보내기'),
+        tr('Archivos WAV', 'WAV files', 'WAV 파일'),
+      ),
       ListTile(
         leading: const Icon(Icons.tune_rounded),
-        title: Text(tr('La mezcla', 'The mix')),
+        title: Text(tr('La mezcla', 'The mix', '믹스')),
         subtitle: Text(
           tr(
             'Como suena ahora: volumen, silencios, solo, velocidad y tono',
             'As it sounds now: volume, mutes, solo, speed and pitch',
+            '지금 들리는 그대로: 볼륨, 음소거, 솔로, 속도와 키',
           ),
         ),
         onTap: () => _export(mix: true),
       ),
       ListTile(
         leading: const Icon(Icons.library_music_rounded),
-        title: Text(tr('Las pistas sueltas', 'Separate stems')),
+        title: Text(tr('Las pistas sueltas', 'Separate stems', '트랙별로 따로')),
         subtitle: Text(
           tr(
             '${stems.length} archivos originales en la carpeta que elijas',
             '${stems.length} original files in the folder you choose',
+            '선택한 폴더에 원본 파일 ${stems.length}개',
           ),
         ),
         onTap: () => _export(mix: false),
@@ -2258,12 +2520,12 @@ class _MixerScreenState extends State<MixerScreen> {
 
   List<Widget> _tempoSheet(VoidCallback refresh) => [
     _SheetTitle(
-      tr('Velocidad', 'Speed'),
-      tr('Sin cambiar el tono', 'Without changing pitch'),
+      tr('Velocidad', 'Speed', '속도'),
+      tr('Sin cambiar el tono', 'Without changing pitch', '키는 그대로'),
     ),
     _StepRow(
       value: '$_tempoPct %',
-      what: tr('velocidad', 'speed'),
+      what: tr('velocidad', 'speed', '속도'),
       onMinus: () {
         _setTempo(_tempoPct - 5);
         refresh();
@@ -2279,8 +2541,11 @@ class _MixerScreenState extends State<MixerScreen> {
       max: StemPlayer.maxTempo * 100,
       divisions: 20,
       label: '$_tempoPct %',
-      semanticFormatterCallback: (v) =>
-          tr('Velocidad ${v.round()} %', 'Speed ${v.round()} %'),
+      semanticFormatterCallback: (v) => tr(
+        'Velocidad ${v.round()} %',
+        'Speed ${v.round()} %',
+        '속도 ${v.round()} %',
+      ),
       onChanged: (v) {
         _setTempo(v.round());
         refresh();
@@ -2294,24 +2559,29 @@ class _MixerScreenState extends State<MixerScreen> {
               refresh();
             },
       icon: const Icon(Icons.restart_alt),
-      label: Text(tr('Velocidad original', 'Original speed')),
+      label: Text(tr('Velocidad original', 'Original speed', '원래 속도')),
     ),
   ];
 
   List<Widget> _clickSheet(VoidCallback refresh) => [
     _SheetTitle(
-      tr('Metrónomo', 'Metronome'),
-      tr('$_heardBpm pulsos por minuto', '$_heardBpm beats per minute'),
+      tr('Metrónomo', 'Metronome', '메트로놈'),
+      tr(
+        '$_heardBpm pulsos por minuto',
+        '$_heardBpm beats per minute',
+        '분당 $_heardBpm박',
+      ),
     ),
     SwitchListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
       secondary: const Icon(Icons.volume_up_outlined),
-      title: Text(tr('Clic', 'Click')),
+      title: Text(tr('Clic', 'Click', '클릭')),
       subtitle: Text(
         tr(
           'El 1 de cada compás suena más fuerte',
           'Beat 1 of each bar sounds louder',
+          '마디 첫 박을 더 크게',
         ),
       ),
       value: _clickOn,
@@ -2324,11 +2594,12 @@ class _MixerScreenState extends State<MixerScreen> {
       dense: true,
       contentPadding: EdgeInsets.zero,
       secondary: const Icon(Icons.light_mode_outlined),
-      title: Text(tr('Luz', 'Light')),
+      title: Text(tr('Luz', 'Light', '불빛')),
       subtitle: Text(
         tr(
           'Una franja arriba parpadea en cada pulso',
           'A strip at the top flashes on every beat',
+          '박마다 화면 위 띠가 깜빡여요',
         ),
       ),
       value: _visualOn,
@@ -2344,6 +2615,7 @@ class _MixerScreenState extends State<MixerScreen> {
           tr(
             'Volumen del clic: ${(_clickVol * 100).round()} %',
             'Click volume: ${(_clickVol * 100).round()} %',
+            '클릭 볼륨: ${(_clickVol * 100).round()} %',
           ),
           style: Theme.of(context).textTheme.titleSmall,
         ),
@@ -2357,6 +2629,7 @@ class _MixerScreenState extends State<MixerScreen> {
         semanticFormatterCallback: (v) => tr(
           'Volumen del clic ${(v * 100).round()} %',
           'Click volume ${(v * 100).round()} %',
+          '클릭 볼륨 ${(v * 100).round()} %',
         ),
         onChanged: (v) {
           _setClick(volume: v);
@@ -2382,11 +2655,11 @@ class _MixerScreenState extends State<MixerScreen> {
               children: [
                 Semantics(
                   header: true,
-                  child: Text(tr('Compás', 'Bar'), style: t.titleMedium),
+                  child: Text(tr('Compás', 'Bar', '마디'), style: t.titleMedium),
                 ),
                 Text(
-                  '${now > 0 ? tr('Ahora: $now pulsos por compás', 'Now: $now beats per bar') : tr('Sin compás', 'No bar')}'
-                  '${grid.marks.isEmpty ? '' : tr(' · marcado a mano', ' · marked by hand')}',
+                  '${now > 0 ? tr('Ahora: $now pulsos por compás', 'Now: $now beats per bar', '지금: 한 마디에 $now박') : tr('Sin compás', 'No bar', '마디 없음')}'
+                  '${grid.marks.isEmpty ? '' : tr(' · marcado a mano', ' · marked by hand', ' · 직접 표시')}',
                   style: t.bodySmall?.copyWith(color: Palette.muted),
                 ),
               ],
@@ -2403,8 +2676,8 @@ class _MixerScreenState extends State<MixerScreen> {
             ),
             label: Text(
               _meterHelp
-                  ? tr('Cerrar', 'Close')
-                  : tr('¿Para qué sirve?', 'What is this for?'),
+                  ? tr('Cerrar', 'Close', '닫기')
+                  : tr('¿Para qué sirve?', 'What is this for?', '어떻게 쓰나요?'),
             ),
           ),
         ],
@@ -2425,6 +2698,7 @@ class _MixerScreenState extends State<MixerScreen> {
                   'compás, 3 veces o más. La app pondrá unas marcas y lo arreglará '
                   'desde ahí.',
               'If the metronome is off somewhere in the song, play it and tap this button on the first beat of each bar, 3 times or more. The app will set marks and fix it from there.',
+              '곡의 어느 부분에서 메트로놈이 안 맞으면, 곡을 재생하면서 마디의 첫 박마다 이 버튼을 3번 이상 눌러 주세요. 앱이 표시를 넣어 거기부터 맞춰요.',
             ),
             style: t.bodySmall,
           ),
@@ -2437,7 +2711,7 @@ class _MixerScreenState extends State<MixerScreen> {
           onPressed: _playing ? () => _tapOne(refresh) : null,
           icon: const Icon(Icons.touch_app_outlined),
           label: Text(
-            tr('Marca el 1', 'Mark the 1'),
+            tr('Marca el 1', 'Mark the 1', '1박 표시'),
             style: TextStyle(fontSize: 18),
           ),
         ),
@@ -2451,10 +2725,12 @@ class _MixerScreenState extends State<MixerScreen> {
                     tr(
                       'Toca en cada 1 que oigas, 3 veces o más',
                       'Tap on every 1 you hear, 3 times or more',
+                      '들리는 1박마다 3번 이상 탭하세요',
                     ))
               : tr(
                   'Pon la canción para poder marcar el 1',
                   'Play the song to mark the 1',
+                  '1박을 표시하려면 먼저 곡을 재생하세요',
                 ),
           textAlign: TextAlign.center,
           style: t.bodySmall?.copyWith(color: Palette.muted),
@@ -2466,10 +2742,11 @@ class _MixerScreenState extends State<MixerScreen> {
           icon: const Icon(Icons.restart_alt),
           label: Text(
             grid.marks.length == 1
-                ? tr('Quitar mi marca', 'Remove my mark')
+                ? tr('Quitar mi marca', 'Remove my mark', '내 표시 지우기')
                 : tr(
                     'Quitar mis ${grid.marks.length} marcas',
                     'Remove my ${grid.marks.length} marks',
+                    '내 표시 ${grid.marks.length}개 지우기',
                   ),
           ),
         ),
@@ -2484,10 +2761,10 @@ class _MixerScreenState extends State<MixerScreen> {
       child: Text(s, style: t.titleSmall?.copyWith(color: Palette.muted)),
     );
     return [
-      _SheetTitle(tr('Opciones', 'Options')),
-      label(tr('Acordes', 'Chords')),
+      _SheetTitle(tr('Opciones', 'Options', '옵션')),
+      label(tr('Acordes', 'Chords', '코드')),
       SizedBox(width: double.infinity, child: _chordLevelPicker(refresh)),
-      label(tr('Diagramas para', 'Diagrams for')),
+      label(tr('Diagramas para', 'Diagrams for', '다이어그램')),
       SizedBox(width: double.infinity, child: _instrumentPicker(refresh)),
       if (_lyrics != null && !_lyricsBusy) ...[
         const SizedBox(height: 16),
@@ -2497,7 +2774,9 @@ class _MixerScreenState extends State<MixerScreen> {
             _transcribe();
           },
           icon: const Icon(Icons.refresh_rounded),
-          label: Text(tr('Volver a sacar la letra', 'Get the lyrics again')),
+          label: Text(
+            tr('Volver a sacar la letra', 'Get the lyrics again', '가사 다시 추출'),
+          ),
         ),
       ],
     ];
@@ -2505,15 +2784,16 @@ class _MixerScreenState extends State<MixerScreen> {
 
   List<Widget> _pitchSheet(VoidCallback refresh) => [
     _SheetTitle(
-      tr('Tono', 'Pitch'),
+      tr('Tono', 'Pitch', '키'),
       tr(
         'En semitonos, sin cambiar la velocidad',
         'In semitones, without changing speed',
+        '속도는 그대로, 반음 단위로',
       ),
     ),
     _StepRow(
       value: _pitchText,
-      what: tr('tono', 'pitch'),
+      what: tr('tono', 'pitch', '키'),
       onMinus: () {
         _setPitch(_pitch - 1);
         refresh();
@@ -2529,8 +2809,11 @@ class _MixerScreenState extends State<MixerScreen> {
       max: StemPlayer.maxPitch.toDouble(),
       divisions: 2 * StemPlayer.maxPitch,
       label: _pitchText,
-      semanticFormatterCallback: (v) =>
-          tr('Tono ${v.round()} semitonos', 'Pitch ${v.round()} semitones'),
+      semanticFormatterCallback: (v) => tr(
+        'Tono ${v.round()} semitonos',
+        'Pitch ${v.round()} semitones',
+        '키 ${v.round()} 반음',
+      ),
       onChanged: (v) {
         _setPitch(v.round());
         refresh();
@@ -2544,7 +2827,7 @@ class _MixerScreenState extends State<MixerScreen> {
               refresh();
             },
       icon: const Icon(Icons.restart_alt),
-      label: Text(tr('Tono original', 'Original pitch')),
+      label: Text(tr('Tono original', 'Original pitch', '원래 키')),
     ),
   ];
 
@@ -2559,17 +2842,19 @@ class _MixerScreenState extends State<MixerScreen> {
     }
 
     final state = _loopA == null
-        ? tr('Sin bucle', 'No loop')
+        ? tr('Sin bucle', 'No loop', '반복 없음')
         : tr(
             'De ${_fmt(_loopA!)} a ${_loopB == null ? '…' : _fmt(_loopB!)}',
             'From ${_fmt(_loopA!)} to ${_loopB == null ? '…' : _fmt(_loopB!)}',
+            '${_fmt(_loopA!)} ~ ${_loopB == null ? '…' : _fmt(_loopB!)}',
           );
     return [
       _SheetTitle(
-        tr('Bucle A-B', 'A-B loop'),
+        tr('Bucle A-B', 'A-B loop', 'A-B 반복'),
         tr(
           'Pulsa A al inicio del trozo y B al final',
           'Press A at the start of the section and B at the end',
+          '구간 시작에서 A, 끝에서 B를 눌러요',
         ),
       ),
       Semantics(
@@ -2582,14 +2867,14 @@ class _MixerScreenState extends State<MixerScreen> {
           Expanded(
             child: FilledButton(
               onPressed: () => run(_setA),
-              child: Text(tr('A · inicio', 'A · start')),
+              child: Text(tr('A · inicio', 'A · start', 'A · 시작')),
             ),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: FilledButton(
               onPressed: () => run(_setB),
-              child: Text(tr('B · final', 'B · end')),
+              child: Text(tr('B · final', 'B · end', 'B · 끝')),
             ),
           ),
         ],
@@ -2603,7 +2888,7 @@ class _MixerScreenState extends State<MixerScreen> {
                 return null;
               }),
         icon: const Icon(Icons.close),
-        label: Text(tr('Quitar bucle', 'Remove loop')),
+        label: Text(tr('Quitar bucle', 'Remove loop', '반복 해제')),
       ),
     ];
   }
@@ -2637,13 +2922,13 @@ class _Tabs extends StatelessWidget {
         labelPadding: EdgeInsets.zero,
         splashBorderRadius: BorderRadius.circular(10),
         tabs: [
-          Tab(height: 40, text: tr('Mezcla', 'Mix')),
+          Tab(height: 40, text: tr('Mezcla', 'Mix', '믹스')),
           if (!multitrack) ...[
-            Tab(height: 40, text: tr('Letra', 'Lyrics')),
-            Tab(height: 40, text: tr('Acordes', 'Chords')),
-            Tab(height: 40, text: tr('Diagramas', 'Diagrams')),
+            Tab(height: 40, text: tr('Letra', 'Lyrics', '가사')),
+            Tab(height: 40, text: tr('Acordes', 'Chords', '코드')),
+            Tab(height: 40, text: tr('Diagramas', 'Diagrams', '다이어그램')),
           ],
-          Tab(height: 40, text: tr('En vivo', 'Live')),
+          Tab(height: 40, text: tr('En vivo', 'Live', '라이브')),
         ],
       ),
     );
@@ -2677,10 +2962,10 @@ class _StemColumn extends StatelessWidget {
   onDrag; // cambio de altura del foco (fracción, sin redondear)
 
   static Map<_StemState, String> get _stateText => {
-    _StemState.playing: tr('Suena', 'Playing'),
-    _StemState.muted: tr('Silenciada', 'Muted'),
-    _StemState.soloed: tr('Solo', 'Solo'),
-    _StemState.silencedBySolo: tr('Callada', 'Silenced'),
+    _StemState.playing: tr('Suena', 'Playing', '재생 중'),
+    _StemState.muted: tr('Silenciada', 'Muted', '음소거됨'),
+    _StemState.soloed: tr('Solo', 'Solo', '솔로'),
+    _StemState.silencedBySolo: tr('Callada', 'Silenced', '소리 꺼짐'),
   };
 
   @override
@@ -2695,15 +2980,21 @@ class _StemColumn extends StatelessWidget {
       container: true,
       sortKey: OrdinalSortKey(sortKey),
       label: stem.label,
-      value: tr('$stateText, volumen $pct %', '$stateText, volume $pct %'),
+      value: tr(
+        '$stateText, volumen $pct %',
+        '$stateText, volume $pct %',
+        '$stateText, 볼륨 $pct %',
+      ),
       hint: state == _StemState.muted
           ? tr(
               'Toca dos veces para activar. Desliza arriba o abajo para el volumen',
               'Double tap to unmute. Swipe up or down for volume',
+              '두 번 탭하면 음소거가 풀려요. 위아래로 밀어 볼륨을 조절하세요',
             )
           : tr(
               'Toca dos veces para silenciar. Desliza arriba o abajo para el volumen',
               'Double tap to mute. Swipe up or down for volume',
+              '두 번 탭하면 음소거돼요. 위아래로 밀어 볼륨을 조절하세요',
             ),
       increasedValue: '${math.min(200, pct + 5)} %',
       decreasedValue: '${math.max(0, pct - 5)} %',
@@ -2713,11 +3004,11 @@ class _StemColumn extends StatelessWidget {
       customSemanticsActions: {
         CustomSemanticsAction(
           label: state == _StemState.soloed
-              ? tr('Quitar solo', 'Remove solo')
-              : tr('Solo', 'Solo'),
+              ? tr('Quitar solo', 'Remove solo', '솔로 해제')
+              : tr('Solo', 'Solo', '솔로'),
         ): onSolo,
         CustomSemanticsAction(
-          label: tr('Volumen original', 'Original volume'),
+          label: tr('Volumen original', 'Original volume', '원래 볼륨'),
         ): () =>
             onVolume(1),
       },
@@ -2987,11 +3278,14 @@ class _BarCells extends StatelessWidget {
       selected: isNow,
       label: tr(
         'Compás ${bar + 1}, pulso ${k + 1}'
-            '${label == null ? '' : ', ${c!.isNone ? tr('sin acorde', 'no chord') : label}'}'
-            '${isNow ? tr(', suena ahora', ', playing now') : ''}',
-        'Bar ${bar + 1}, beat ${k + 1}${label == null ? '' : ', ${c!.isNone ? tr('sin acorde', 'no chord') : label}'}${isNow ? tr(', suena ahora', ', playing now') : ''}',
+            '${label == null ? '' : ', ${c!.isNone ? tr('sin acorde', 'no chord', '코드 없음') : label}'}'
+            '${isNow ? tr(', suena ahora', ', playing now', ', 지금 재생 중') : ''}',
+        'Bar ${bar + 1}, beat ${k + 1}${label == null ? '' : ', ${c!.isNone ? tr('sin acorde', 'no chord', '코드 없음') : label}'}${isNow ? tr(', suena ahora', ', playing now', ', 지금 재생 중') : ''}',
+        '${bar + 1}마디 ${k + 1}박'
+            '${label == null ? '' : ', ${c!.isNone ? tr('sin acorde', 'no chord', '코드 없음') : label}'}'
+            '${isNow ? tr(', suena ahora', ', playing now', ', 지금 재생 중') : ''}',
       ),
-      hint: tr('Toca para ir ahí', 'Tap to jump there'),
+      hint: tr('Toca para ir ahí', 'Tap to jump there', '탭하면 그 위치로 이동'),
       excludeSemantics: true,
       child: Material(
         color: isNow
@@ -3068,10 +3362,11 @@ class _ChordCell extends StatelessWidget {
       button: true,
       selected: isNow,
       label: tr(
-        '${none ? tr('Sin acorde', 'No chord') : name}, en $time${isNow ? tr(', suena ahora', ', playing now') : ''}',
-        '${none ? tr('Sin acorde', 'No chord') : name}, at $time${isNow ? tr(', suena ahora', ', playing now') : ''}',
+        '${none ? tr('Sin acorde', 'No chord', '코드 없음') : name}, en $time${isNow ? tr(', suena ahora', ', playing now', ', 지금 재생 중') : ''}',
+        '${none ? tr('Sin acorde', 'No chord', '코드 없음') : name}, at $time${isNow ? tr(', suena ahora', ', playing now', ', 지금 재생 중') : ''}',
+        '${none ? tr('Sin acorde', 'No chord', '코드 없음') : name}, $time${isNow ? tr(', suena ahora', ', playing now', ', 지금 재생 중') : ''}',
       ),
-      hint: tr('Toca para ir ahí', 'Tap to jump there'),
+      hint: tr('Toca para ir ahí', 'Tap to jump there', '탭하면 그 위치로 이동'),
       excludeSemantics: true,
       child: Material(
         color: isNow ? Palette.nowCell : Palette.surface,
@@ -3129,7 +3424,7 @@ class _StemPill extends StatelessWidget {
     final label = switch (state) {
       _StemState.playing => 'suena',
       _StemState.muted => 'silenciada',
-      _StemState.soloed => tr('en solo', 'soloed'),
+      _StemState.soloed => tr('en solo', 'soloed', '솔로 중'),
       _StemState.silencedBySolo => 'callada',
     };
     return Semantics(
@@ -3138,6 +3433,7 @@ class _StemPill extends StatelessWidget {
       hint: tr(
         'Toca para silenciar o activar; mantén para solo',
         'Tap to mute or unmute; hold to solo',
+        '탭하면 음소거/해제, 길게 누르면 솔로',
       ),
       excludeSemantics: true,
       // 32 dp visibles dentro de 38 dp táctiles: las dos filas van juntas.
@@ -3381,7 +3677,7 @@ class _StepRow extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         IconButton.outlined(
-          tooltip: tr('Bajar $what', 'Decrease $what'),
+          tooltip: tr('Bajar $what', 'Decrease $what', '$what 낮추기'),
           onPressed: onMinus,
           icon: const Icon(Icons.remove),
         ),
@@ -3399,7 +3695,7 @@ class _StepRow extends StatelessWidget {
           ),
         ),
         IconButton.outlined(
-          tooltip: tr('Subir $what', 'Increase $what'),
+          tooltip: tr('Subir $what', 'Increase $what', '$what 높이기'),
           onPressed: onPlus,
           icon: const Icon(Icons.add),
         ),
@@ -3469,7 +3765,11 @@ class _BeatDots extends StatelessWidget {
     final n = beats.clamp(0, 8);
     return Semantics(
       label: current >= 0
-          ? tr('$label, pulso ${current + 1}', '$label, beat ${current + 1}')
+          ? tr(
+              '$label, pulso ${current + 1}',
+              '$label, beat ${current + 1}',
+              '$label, ${current + 1}박',
+            )
           : label,
       excludeSemantics: true,
       child: Row(
@@ -3529,11 +3829,11 @@ class _LyricsEditorState extends State<_LyricsEditor> {
     final t = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(
-        title: Text(tr('Corregir la letra', 'Edit lyrics')),
+        title: Text(tr('Corregir la letra', 'Edit lyrics', '가사 고치기')),
         actions: [
           TextButton(
             onPressed: () => setState(_ctrl.clear),
-            child: Text(tr('Vaciar', 'Clear')),
+            child: Text(tr('Vaciar', 'Clear', '비우기')),
           ),
           Padding(
             padding: const EdgeInsets.only(right: 8),
@@ -3543,7 +3843,7 @@ class _LyricsEditorState extends State<_LyricsEditor> {
                 onPressed: _empty
                     ? null
                     : () => Navigator.of(context).pop(_ctrl.text),
-                child: Text(tr('Guardar', 'Save')),
+                child: Text(tr('Guardar', 'Save', '저장')),
               ),
             ),
           ),
@@ -3560,6 +3860,7 @@ class _LyricsEditorState extends State<_LyricsEditor> {
                   'Un verso por línea. Puedes pegar la letra entera: los tiempos '
                       'se ajustan solos a lo que se oye.',
                   'One line per verse. You can paste the whole lyrics: timings adjust to what is heard.',
+                  '한 줄에 한 소절씩. 가사 전체를 붙여넣어도 들리는 대로 박자가 맞춰져요.',
                 ),
                 style: t.bodyMedium?.copyWith(color: Palette.muted),
               ),
@@ -3574,7 +3875,11 @@ class _LyricsEditorState extends State<_LyricsEditor> {
                   style: t.titleMedium?.copyWith(height: 1.4),
                   decoration: InputDecoration(
                     border: OutlineInputBorder(),
-                    hintText: tr('Pega aquí la letra', 'Paste the lyrics here'),
+                    hintText: tr(
+                      'Pega aquí la letra',
+                      'Paste the lyrics here',
+                      '여기에 가사를 붙여넣으세요',
+                    ),
                   ),
                 ),
               ),

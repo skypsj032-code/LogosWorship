@@ -167,6 +167,7 @@ class SeparationJob {
             'error': tr(
               'el proceso de separación terminó de golpe',
               'the separation process ended unexpectedly',
+              '트랙 분리 작업이 갑자기 끝나 버렸어요',
             ),
           };
       switch (m['type']) {
@@ -247,8 +248,9 @@ class SeparationJob {
               JobPhase.failed,
               refineOnly: true,
               error: tr(
-                'Sigue con 4 pistas: ${m['refineError'] ?? tr('error desconocido', 'unknown error')}',
-                'Keeping 4 stems: ${m['refineError'] ?? tr('error desconocido', 'unknown error')}',
+                'Sigue con 4 pistas: ${m['refineError'] ?? tr('error desconocido', 'unknown error', '알 수 없는 오류')}',
+                'Keeping 4 stems: ${m['refineError'] ?? tr('error desconocido', 'unknown error', '알 수 없는 오류')}',
+                '4트랙으로 유지: ${m['refineError'] ?? tr('error desconocido', 'unknown error', '알 수 없는 오류')}',
               ),
             ),
           );
@@ -261,11 +263,13 @@ class SeparationJob {
             ? tr(
                 'Se quedó con 4 pistas: cancelaste la guitarra y el piano',
                 'Kept 4 stems: you cancelled guitar and piano',
+                '4트랙으로 유지됨: 기타·피아노 분리를 취소했어요',
               )
             : tr(
                 'Se quedó con 4 pistas: no se pudieron sacar la guitarra y el '
-                    'piano (${m['refineError'] ?? tr('error desconocido', 'unknown error')})',
-                'Kept 4 stems: guitar and piano couldn\'t be extracted (${m['refineError'] ?? tr('error desconocido', 'unknown error')})',
+                    'piano (${m['refineError'] ?? tr('error desconocido', 'unknown error', '알 수 없는 오류')})',
+                'Kept 4 stems: guitar and piano couldn\'t be extracted (${m['refineError'] ?? tr('error desconocido', 'unknown error', '알 수 없는 오류')})',
+                '4트랙으로 유지: 기타와 피아노를 분리하지 못했어요 (${m['refineError'] ?? tr('error desconocido', 'unknown error', '알 수 없는 오류')})',
               );
       }
       _emit(_state.copyWith(phase: JobPhase.done, progress: 1, note: note));
@@ -277,7 +281,12 @@ class SeparationJob {
         JobState(
           JobPhase.failed,
           error:
-              error ?? tr('error desconocido ($code)', 'unknown error ($code)'),
+              error ??
+              tr(
+                'error desconocido ($code)',
+                'unknown error ($code)',
+                '알 수 없는 오류 ($code)',
+              ),
         ),
       );
     }
@@ -303,8 +312,9 @@ class _Args {
     this.workers,
     this.shifts,
     this.overlap,
-  ) : es = spanish;
-  final bool es;
+  ) : es = spanish,
+      ko = korean;
+  final bool es, ko;
   final String outDir;
   final String? modelPath, audioPath; // null = solo la 2.ª pasada
   final String? refineModelPath;
@@ -315,6 +325,7 @@ class _Args {
 Future<void> _worker((_Args, SendPort) msg) async {
   final (args, out) = msg;
   spanish = args.es;
+  korean = args.ko;
   final lib = OpenStemsLib.load();
   const errLen = 512;
   final err = calloc<Uint8>(errLen).cast<Utf8>();
@@ -340,6 +351,7 @@ Future<void> _worker((_Args, SendPort) msg) async {
         'error': tr(
           'no se pudo cargar el modelo: ${err.toDartString()}',
           'couldn\'t load the model: ${err.toDartString()}',
+          '모델을 불러오지 못했어요: ${err.toDartString()}',
         ),
       });
       return;
@@ -353,6 +365,7 @@ Future<void> _worker((_Args, SendPort) msg) async {
         'error': tr(
           'no se pudo leer la canción: ${err.toDartString()}',
           'couldn\'t read the song: ${err.toDartString()}',
+          '곡을 읽지 못했어요: ${err.toDartString()}',
         ),
       });
       return;
@@ -425,6 +438,7 @@ void _refinePass(
       'refineError': tr(
         'no se pudo cargar el modelo: ${err.toDartString()}',
         'couldn\'t load the model: ${err.toDartString()}',
+        '모델을 불러오지 못했어요: ${err.toDartString()}',
       ),
     });
     return;

@@ -574,6 +574,7 @@ class BeatGrid {
         tr(
           'Falta el modelo de pulsos ($beatModelFile)',
           'Missing beat model ($beatModelFile)',
+          '박자 모델이 없어요 ($beatModelFile)',
         ),
       );
     }

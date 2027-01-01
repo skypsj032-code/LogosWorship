@@ -39,6 +39,7 @@ Future<void> main() async {
           tr(
             'Algo ha fallado en esta pantalla. Vuelve atrás e inténtalo de nuevo.',
             'Something went wrong on this screen. Go back and try again.',
+            '이 화면에 문제가 생겼어요. 뒤로 가서 다시 시도해 주세요.',
           ),
           textAlign: TextAlign.center,
           style: TextStyle(color: Colors.white70),
@@ -56,7 +57,7 @@ Future<void> main() async {
   } on Object {
     // Sin ajustes legibles: modo oscuro, como siempre.
   }
-  spanish = resolveSpanish(appLanguage.value);
+  applyLanguage(appLanguage.value);
   runApp(const OpenStemsApp());
 }
 
@@ -127,10 +128,15 @@ class _OpenStemsAppState extends State<OpenStemsApp>
   /// CustomPainters que leen `Palette` y no se reconstruirían solos.
   void _apply() {
     final light = _wantLight();
-    final es = resolveSpanish(appLanguage.value);
-    if ((light == Palette.light && es == spanish) || !mounted) return;
+    final lang = resolveLanguage(appLanguage.value);
+    final es = lang == AppLanguage.es;
+    final ko = lang == AppLanguage.ko;
+    if ((light == Palette.light && es == spanish && ko == korean) || !mounted) {
+      return;
+    }
     Palette.light = light;
     spanish = es;
+    korean = ko;
     setState(() {});
     void rebuild(Element e) {
       e.markNeedsBuild();
@@ -164,10 +170,16 @@ class _OpenStemsAppState extends State<OpenStemsApp>
       ),
     );
     return MaterialApp(
-      title: 'Stemo',
+      title: 'LogosWorship',
       theme: Palette.theme(),
-      locale: Locale(spanish ? 'es' : 'en'),
-      supportedLocales: const [Locale('es'), Locale('en')],
+      locale: Locale(
+        korean
+            ? 'ko'
+            : spanish
+            ? 'es'
+            : 'en',
+      ),
+      supportedLocales: const [Locale('es'), Locale('en'), Locale('ko')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       home: const LibraryScreen(),
     );
@@ -193,19 +205,25 @@ enum Quality {
   List<String> get files => [file, ?refineFile];
 
   String get label => switch (this) {
-    fast => tr('Rápida', 'Fast'),
-    normal => tr('Normal', 'Normal'),
-    complete => tr('Completo', 'Full'),
+    fast => tr('Rápida', 'Fast', '빠름'),
+    normal => tr('Normal', 'Normal', '보통'),
+    complete => tr('Completo', 'Full', '전체'),
   };
   String get hint => switch (this) {
     fast => tr(
       'Un poco más rápida, casi igual',
       'A bit faster, almost the same',
+      '조금 더 빠르고, 품질은 거의 같아요',
     ),
-    normal => tr('Voz, batería, bajo y otros', 'Vocals, drums, bass and other'),
+    normal => tr(
+      'Voz, batería, bajo y otros',
+      'Vocals, drums, bass and other',
+      '보컬, 드럼, 베이스, 그 외 악기',
+    ),
     complete => tr(
       'También guitarra y piano · tarda casi el doble',
       'Guitar and piano too · takes almost twice as long',
+      '기타와 피아노까지 · 시간이 거의 두 배',
     ),
   };
 }
@@ -356,6 +374,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               tr(
                 'La última separación no terminó',
                 'The last separation didn\'t finish',
+                '지난 트랙 분리가 끝나지 않았어요',
               ),
             ),
             content: Text(
@@ -364,12 +383,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     'Prueba con una canción más corta, la calidad «Rápida» o cierra '
                     'otras apps antes de empezar.',
                 'The app closed while separating, maybe because it ran out of memory. Try a shorter song, the “Fast” quality, or close other apps before starting.',
+                '트랙을 나누다가 앱이 꺼졌어요. 메모리가 부족했을 수 있어요. 더 짧은 곡이나 「빠름」 품질로 해 보거나, 다른 앱을 닫고 다시 시작해 보세요.',
               ),
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context),
-                child: Text(tr('Entendido', 'Got it')),
+                child: Text(tr('Entendido', 'Got it', '알겠어요')),
               ),
             ],
           ),
@@ -469,6 +489,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             tr(
               '¿Abrir ${tracks.length} pistas como una canción?',
               'Open ${tracks.length} tracks as one song?',
+              '${tracks.length}개 트랙을 한 곡으로 열까요?',
             ),
           ),
           content: SingleChildScrollView(
@@ -477,11 +498,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: Text(tr('Cancelar', 'Cancel')),
+              child: Text(tr('Cancelar', 'Cancel', '취소')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: Text(tr('Abrir', 'Open')),
+              child: Text(tr('Abrir', 'Open', '열기')),
             ),
           ],
         ),
@@ -508,6 +529,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           tr(
             'Elige una carpeta con las pistas de una sola canción (de 2 a $maxTracks audios)',
             'Pick a folder with the tracks of a single song (2 to $maxTracks audio files)',
+            '한 곡의 트랙만 들어 있는 폴더를 고르세요 (2~$maxTracks개 오디오 파일)',
           ),
         );
         return;
@@ -519,7 +541,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         final all = await showDialog<bool>(
           context: context,
           builder: (context) => SimpleDialog(
-            title: Text(tr('¿Qué pistas abro?', 'Which tracks?')),
+            title: Text(
+              tr('¿Qué pistas abro?', 'Which tracks?', '어떤 트랙을 열까요?'),
+            ),
             children: [
               SimpleDialogOption(
                 onPressed: () => Navigator.pop(context, false),
@@ -527,6 +551,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   tr(
                     'Las ${songs.values.first.length} separadas',
                     'The ${songs.values.first.length} stems',
+                    '나눈 트랙 ${songs.values.first.length}개',
                   ),
                 ),
               ),
@@ -536,6 +561,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   tr(
                     'Los ${tracks.length} audios de la carpeta',
                     'All ${tracks.length} audio files',
+                    '폴더의 오디오 ${tracks.length}개',
                   ),
                 ),
               ),
@@ -555,7 +581,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           : await showDialog<String>(
               context: context,
               builder: (context) => SimpleDialog(
-                title: Text(tr('¿Qué canción?', 'Which song?')),
+                title: Text(tr('¿Qué canción?', 'Which song?', '어떤 곡을 열까요?')),
                 children: [
                   for (final t in songs.keys)
                     SimpleDialogOption(
@@ -581,12 +607,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
           tr(
             'Preparando las pistas… ${++done} de ${wanted.length}',
             'Preparing the tracks… $done of ${wanted.length}',
+            '트랙 준비 중… ${++done}/${wanted.length}',
           ),
         );
         final free = await _platform.invokeMethod<int>('freeSpace') ?? 0;
         if (free < 300 * 1000 * 1000) {
           throw StateError(
-            tr('No queda espacio en el teléfono', 'The phone is out of space'),
+            tr(
+              'No queda espacio en el teléfono',
+              'The phone is out of space',
+              '휴대폰에 남은 공간이 없어요',
+            ),
           );
         }
         final source = '${temp.path}/origen.${e.value.split('.').last}';
@@ -635,8 +666,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  String _openError(String? why) =>
-      tr('No se pudo abrir la canción: $why', 'Couldn\'t open the song: $why');
+  String _openError(String? why) => tr(
+    'No se pudo abrir la canción: $why',
+    'Couldn\'t open the song: $why',
+    '곡을 열지 못했어요: $why',
+  );
 
   Future<void> _separateSheet() async {
     final picked = await showModalBottomSheet<Quality>(
@@ -662,26 +696,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
       return true;
     }
     if (free == null || free > 1000 * (1 << 20) || !mounted) return true;
+    final left = free ~/ (1 << 20);
     final go = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(tr('Queda poco espacio', 'Running low on space')),
+        title: Text(
+          tr('Queda poco espacio', 'Running low on space', '공간이 얼마 남지 않았어요'),
+        ),
         content: Text(
           tr(
-            'Quedan ${free! ~/ (1 << 20)} MB libres. Una canción de 10 min ocupa '
+            'Quedan $left MB libres. Una canción de 10 min ocupa '
                 'unos 450 MB (650 MB con guitarra y piano) y la separación puede '
                 'fallar a medias.',
-            '${free ~/ (1 << 20)} MB free. A 10-minute song takes about 450 MB (650 MB with guitar and piano) and the separation may fail halfway.',
+            '$left MB free. A 10-minute song takes about 450 MB (650 MB with guitar and piano) and the separation may fail halfway.',
+            '남은 공간이 $left MB예요. 10분 곡은 약 450 MB(기타·피아노 포함 650 MB)를 쓰고, 트랙을 나누다가 중간에 실패할 수 있어요.',
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: Text(tr('Cancelar', 'Cancel')),
+            child: Text(tr('Cancelar', 'Cancel', '취소')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(tr('Seguir', 'Continue')),
+            child: Text(tr('Seguir', 'Continue', '계속')),
           ),
         ],
       ),
@@ -696,23 +734,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final go = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(tr('Teléfono con poca memoria', 'Low-memory phone')),
+        title: Text(
+          tr('Teléfono con poca memoria', 'Low-memory phone', '메모리가 부족한 휴대폰'),
+        ),
         content: Text(
           tr(
-            'Tiene ${(mb / 1024).toStringAsFixed(1).replaceAll('.', tr(',', '.'))} GB de '
+            'Tiene ${(mb / 1024).toStringAsFixed(1).replaceAll('.', tr(',', '.', '.'))} GB de '
                 'RAM. La separación puede tardar mucho o cerrarse a medias: mejor '
                 'con canciones de 10 min o menos y sin otras apps abiertas.',
-            'It has ${(mb / 1024).toStringAsFixed(1).replaceAll('.', tr(',', '.'))} GB of RAM. Separation may take very long or close halfway: better use songs of 10 min or less, with no other apps open.',
+            'It has ${(mb / 1024).toStringAsFixed(1).replaceAll('.', tr(',', '.', '.'))} GB of RAM. Separation may take very long or close halfway: better use songs of 10 min or less, with no other apps open.',
+            'RAM이 ${(mb / 1024).toStringAsFixed(1).replaceAll('.', tr(',', '.', '.'))} GB뿐이에요. 트랙을 나누는 데 오래 걸리거나 중간에 꺼질 수 있어요. 10분 이하 곡으로, 다른 앱은 닫고 쓰는 게 좋아요.',
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: Text(tr('Cancelar', 'Cancel')),
+            child: Text(tr('Cancelar', 'Cancel', '취소')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(tr('Seguir', 'Continue')),
+            child: Text(tr('Seguir', 'Continue', '계속')),
           ),
         ],
       ),
@@ -730,7 +771,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
     } on PlatformException catch (e) {
       _message(
         e.message ??
-            tr('No se pudo abrir el archivo', 'Couldn\'t open the file'),
+            tr(
+              'No se pudo abrir el archivo',
+              'Couldn\'t open the file',
+              '파일을 열지 못했어요',
+            ),
       );
       return;
     }
@@ -824,16 +869,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 _available.contains(Quality.complete))
               ListTile(
                 leading: const Icon(Icons.auto_awesome_outlined),
-                title: Text(tr('Pasar a Completo', 'Upgrade to Full')),
+                title: Text(
+                  tr('Pasar a Completo', 'Upgrade to Full', '전체 트랙으로 나누기'),
+                ),
                 subtitle: Text(
                   _running
                       ? tr(
                           'Espera a que acabe la separación en curso',
                           'Wait for the current separation to finish',
+                          '진행 중인 트랙 분리가 끝날 때까지 기다려 주세요',
                         )
                       : tr(
                           'Saca guitarra y piano de «Otros» · 6 pistas',
                           'Pulls guitar and piano out of “Other” · 6 stems',
+                          '「그 외 악기」에서 기타·피아노 분리 · 6트랙',
                         ),
                 ),
                 enabled: !_running,
@@ -842,7 +891,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ListTile(
               leading: Icon(Icons.delete_outline, color: Palette.danger),
               title: Text(
-                tr('Borrar canción', 'Delete song'),
+                tr('Borrar canción', 'Delete song', '반주 삭제'),
                 style: TextStyle(color: Palette.danger),
               ),
               onTap: () => Navigator.pop(context, 'delete'),
@@ -861,22 +910,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(tr('¿Borrar la canción?', 'Delete this song?')),
+        title: Text(
+          tr('¿Borrar la canción?', 'Delete this song?', '이 반주를 삭제할까요?'),
+        ),
         content: Text(
           tr(
             'Se borrarán las pistas de «${song.name}». El archivo original no se toca.',
             'The stems of “${song.name}” will be deleted. The original file is not touched.',
+            '「${song.name}」의 트랙을 삭제해요. 원본 파일은 건드리지 않아요.',
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: Text(tr('Cancelar', 'Cancel')),
+            child: Text(tr('Cancelar', 'Cancel', '취소')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
             style: TextButton.styleFrom(foregroundColor: Palette.danger),
-            child: Text(tr('Borrar', 'Delete')),
+            child: Text(tr('Borrar', 'Delete', '삭제')),
           ),
         ],
       ),
@@ -886,7 +938,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
       song.dir.deleteSync(recursive: true);
     } on FileSystemException catch (e) {
       _message(
-        tr('No se pudo borrar: ${e.message}', 'Couldn\'t delete: ${e.message}'),
+        tr(
+          'No se pudo borrar: ${e.message}',
+          'Couldn\'t delete: ${e.message}',
+          '삭제하지 못했어요: ${e.message}',
+        ),
       );
     }
     if (_outDir == song.dir.path && !_running) {
@@ -908,7 +964,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               foregroundColor: Palette.onFill,
               icon: const Icon(Icons.add_rounded),
               label: Text(
-                tr('Separar canción', 'Separate a song'),
+                tr('Separar canción', 'Separate a song', '반주 트랙 만들기'),
                 style: TextStyle(fontWeight: FontWeight.w600),
               ),
             )
@@ -927,7 +983,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             child: Semantics(
                               header: true,
                               child: Text(
-                                tr('Canciones', 'Songs'),
+                                tr('Canciones', 'Songs', '반주 라이브러리'),
                                 style: text.headlineMedium?.copyWith(
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -938,12 +994,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             tooltip: tr(
                               'Abrir canción ya separada',
                               'Open a separated song',
+                              '나눠 둔 트랙 폴더 열기',
                             ),
                             onPressed: _importing ? null : _openFolder,
                             icon: const Icon(Icons.folder_open_rounded),
                           ),
                           IconButton(
-                            tooltip: tr('Ajustes', 'Settings'),
+                            tooltip: tr('Ajustes', 'Settings', '설정'),
                             onPressed: _openSettings,
                             icon: const Icon(Icons.settings_outlined),
                           ),
@@ -983,10 +1040,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
           SliverToBoxAdapter(
             child: _EmptyState(
               icon: Icons.graphic_eq_rounded,
-              title: tr('Aún no hay canciones', 'No songs yet'),
+              title: tr(
+                'Aún no hay canciones',
+                'No songs yet',
+                '아직 준비한 반주가 없어요',
+              ),
               body: tr(
                 'Elige un archivo (mejor de hasta 10 min; máximo 20) y se separa en voz, batería, bajo y otros, todo en el teléfono.',
                 'Pick a file (ideally up to 10 min; 20 max) and it\'s split into vocals, drums, bass and other, all on your phone.',
+                '음원 파일을 고르면 보컬·드럼·베이스·그 외 트랙으로 나뉘어요. 모두 휴대폰 안에서 처리돼요(10분 이내 권장, 최대 20분).',
               ),
             ),
           ),
@@ -1004,7 +1066,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             child: TextField(
               onChanged: (v) => setState(() => _query = v),
               decoration: InputDecoration(
-                hintText: tr('Buscar canción', 'Search songs'),
+                hintText: tr('Buscar canción', 'Search songs', '반주 검색'),
                 hintStyle: TextStyle(color: Palette.muted),
                 prefixIcon: Icon(Icons.search, color: Palette.muted),
                 filled: true,
@@ -1024,10 +1086,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
             title: tr(
               'Nada con «${_query.trim()}»',
               'Nothing matches “${_query.trim()}”',
+              '「${_query.trim()}」 검색 결과가 없어요',
             ),
             body: tr(
               'Prueba con otra palabra del nombre del archivo.',
               'Try another word from the file name.',
+              '파일 이름의 다른 단어로 찾아보세요.',
             ),
           ),
         ),
@@ -1100,6 +1164,7 @@ class _SongTile extends StatelessWidget {
   static List<String> get _months => tr(
     'ene feb mar abr may jun jul ago sep oct nov dic',
     'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec',
+    '1월 2월 3월 4월 5월 6월 7월 8월 9월 10월 11월 12월',
   ).split(' ');
 
   @override
@@ -1108,7 +1173,7 @@ class _SongTile extends StatelessWidget {
     final m = song.modified;
     final meta = [
       if (d != null) fmtTime(d),
-      '${m.day} ${_months[m.month - 1]}',
+      korean ? '${m.month}월 ${m.day}일' : '${m.day} ${_months[m.month - 1]}',
     ].join(' · ');
     return ListTile(
       enabled: enabled,
@@ -1129,6 +1194,7 @@ class _SongTile extends StatelessWidget {
         tooltip: tr(
           'Más opciones de ${song.name}',
           'More options for ${song.name}',
+          '${song.name} 더 보기',
         ),
         onPressed: enabled ? onMore : null,
         icon: const Icon(Icons.more_vert),
@@ -1196,7 +1262,7 @@ class _SeparateSheetState extends State<_SeparateSheet> {
             Semantics(
               header: true,
               child: Text(
-                tr('Separar canción', 'Separate a song'),
+                tr('Separar canción', 'Separate a song', '반주 트랙 만들기'),
                 style: t.titleLarge,
               ),
             ),
@@ -1230,7 +1296,11 @@ class _SeparateSheetState extends State<_SeparateSheet> {
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
-                  tr('Falta el modelo $file', 'Missing model $file'),
+                  tr(
+                    'Falta el modelo $file',
+                    'Missing model $file',
+                    '모델 $file 없음',
+                  ),
                   textAlign: TextAlign.center,
                   style: t.bodySmall?.copyWith(color: Palette.muted),
                 ),
@@ -1241,6 +1311,7 @@ class _SeparateSheetState extends State<_SeparateSheet> {
                 'Mejor con canciones de hasta 10 min (mp3, wav, flac…); el máximo '
                     'es 20 min. Cuanto más larga, más tarda y más memoria usa.',
                 'Best with songs up to 10 min (mp3, wav, flac…); the maximum is 20 min. The longer the song, the more time and memory it needs.',
+                '10분 이내 곡(mp3, wav, flac…)이 좋아요. 최대 20분이며, 길수록 시간과 메모리를 더 써요.',
               ),
               textAlign: TextAlign.center,
               style: t.bodySmall?.copyWith(color: Palette.muted),
@@ -1252,7 +1323,7 @@ class _SeparateSheetState extends State<_SeparateSheet> {
                 minimumSize: const Size.fromHeight(52),
               ),
               icon: const Icon(Icons.folder_open_rounded),
-              label: Text(tr('Elegir archivo', 'Choose file')),
+              label: Text(tr('Elegir archivo', 'Choose file', '파일 고르기')),
             ),
           ],
         ),
@@ -1278,15 +1349,20 @@ class _MissingModel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            tr('Falta descargar el modelo', 'Model not downloaded yet'),
+            tr(
+              'Falta descargar el modelo',
+              'Model not downloaded yet',
+              '아직 모델을 내려받지 않았어요',
+            ),
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
           Text(
             tr(
-              'Stemo separa las pistas dentro del teléfono con un modelo de unos '
+              'LogosWorship separa las pistas dentro del teléfono con un modelo de unos '
                   '90 MB. Se descarga una vez y se comprueba antes de usarlo.',
-              'Stemo separates the stems on your phone with a model of about 90 MB. It\'s downloaded once and verified before use.',
+              'LogosWorship separates the stems on your phone with a model of about 90 MB. It\'s downloaded once and verified before use.',
+              '로고스 워십은 약 90 MB 모델로 휴대폰 안에서 트랙을 나눠요. 모델은 한 번만 내려받고 쓰기 전에 검증해요.',
             ),
             style: TextStyle(color: Palette.muted),
           ),
@@ -1294,7 +1370,7 @@ class _MissingModel extends StatelessWidget {
           FilledButton.icon(
             onPressed: onDownload,
             icon: const Icon(Icons.download_rounded),
-            label: Text(tr('Descargar modelos', 'Download models')),
+            label: Text(tr('Descargar modelos', 'Download models', '모델 다운로드')),
           ),
         ],
       ),
@@ -1320,29 +1396,44 @@ class _JobCard extends StatelessWidget {
   final VoidCallback onOpen, onDismiss;
 
   String get _phaseText => switch (state.phase) {
-    JobPhase.loadingModel => tr('Cargando el modelo…', 'Loading the model…'),
-    JobPhase.decoding => tr('Leyendo la canción…', 'Reading the song…'),
+    JobPhase.loadingModel => tr(
+      'Cargando el modelo…',
+      'Loading the model…',
+      '모델을 불러오는 중…',
+    ),
+    JobPhase.decoding => tr(
+      'Leyendo la canción…',
+      'Reading the song…',
+      '곡을 읽는 중…',
+    ),
     JobPhase.separating =>
-      '${state.twoPasses ? tr('Voz, batería y bajo', 'Vocals, drums and bass') : tr('Separando', 'Separating')}… $_percent$_left',
+      '${state.twoPasses ? tr('Voz, batería y bajo', 'Vocals, drums and bass', '보컬, 드럼, 베이스') : tr('Separando', 'Separating', '트랙 나누는 중')}… $_percent$_left',
     JobPhase.refining => tr(
       'Guitarra y piano… $_percent$_left',
       'Guitar and piano… $_percent$_left',
+      '기타·피아노 분리 중… $_percent$_left',
     ),
     JobPhase.done => tr(
       'Lista en ${fmtTime(elapsed)}',
       'Done in ${fmtTime(elapsed)}',
+      '${fmtTime(elapsed)} 만에 완료',
     ),
     JobPhase.cancelled =>
       state.refineOnly
-          ? tr('Cancelada · sigue con 4 pistas', 'Cancelled · keeping 4 stems')
-          : tr('Cancelada', 'Cancelled'),
+          ? tr(
+              'Cancelada · sigue con 4 pistas',
+              'Cancelled · keeping 4 stems',
+              '취소됨 · 4트랙 유지',
+            )
+          : tr('Cancelada', 'Cancelled', '취소됨'),
     JobPhase.failed =>
       state.refineOnly
           ? tr(
               'No se pudieron sacar guitarra y piano',
               'Couldn\'t extract guitar and piano',
+              '기타와 피아노를 분리하지 못했어요',
             )
-          : tr('No se pudo separar', 'Couldn\'t separate'),
+          : tr('No se pudo separar', 'Couldn\'t separate', '트랙을 나누지 못했어요'),
   };
 
   String get _percent => '${(state.overall * 100).floor()} %';
@@ -1353,10 +1444,15 @@ class _JobCard extends StatelessWidget {
     if (o < 0.05 || o >= 1) return '';
     final left = elapsed.inMilliseconds * (1 - o) / o / 60000;
     return left < 1
-        ? tr(' · queda menos de 1 min', ' · less than 1 min left')
+        ? tr(
+            ' · queda menos de 1 min',
+            ' · less than 1 min left',
+            ' · 1분 미만 남음',
+          )
         : tr(
             ' · quedan ~${left.ceil()} min',
             ' · about ${left.ceil()} min left',
+            ' · 약 ${left.ceil()}분 남음',
           );
   }
 
@@ -1434,21 +1530,25 @@ class _JobCard extends StatelessWidget {
                   // En la 2.ª pasada, cancelar conserva las 4 pistas ya hechas.
                   child: Text(
                     state.phase == JobPhase.refining
-                        ? tr('Quedarme con 4 pistas', 'Keep 4 stems')
-                        : tr('Cancelar', 'Cancel'),
+                        ? tr(
+                            'Quedarme con 4 pistas',
+                            'Keep 4 stems',
+                            '4트랙으로 유지',
+                          )
+                        : tr('Cancelar', 'Cancel', '취소'),
                   ),
                 )
               else
                 TextButton(
                   onPressed: onDismiss,
-                  child: Text(tr('Cerrar', 'Close')),
+                  child: Text(tr('Cerrar', 'Close', '닫기')),
                 ),
               if (state.phase == JobPhase.done) ...[
                 const SizedBox(width: 4),
                 FilledButton.icon(
                   onPressed: onOpen,
                   icon: const Icon(Icons.play_arrow_rounded),
-                  label: Text(tr('Abrir', 'Open')),
+                  label: Text(tr('Abrir', 'Open', '열기')),
                 ),
               ],
             ],
