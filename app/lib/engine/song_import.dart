@@ -31,6 +31,7 @@ const songDataFiles = {
   'lyrics.json',
   'lyrics.heard.json',
   'meter_marks.json',
+  'sections.json',
   'mix.json',
 };
 

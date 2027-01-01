@@ -40,9 +40,11 @@ extern "C" int os_beats_detect(const char* stems_dir, const char* model_path,
   std::vector<float> mono;
   int rate = 0;
   try {
-    // La red se entrenó con mezclas completas: se suman todas las pistas que haya.
-    const std::string e =
-        stems_mono(stems_dir, {"vocals", "drums", "bass", "other"}, true, mono, rate);
+    // La red se entrenó con mezclas completas: se suman todas las pistas que haya. Si la
+    // carpeta no trae las pistas separadas (vocals/drums/bass/other) se usa la secuencia
+    // MR: track01.wav (un solo MR) o track01.wav… (varias pistas con nombre libre).
+    const std::string e = stems_or_tracks_mono(
+        stems_dir, {"vocals", "drums", "bass", "other"}, mono, rate);
     if (!e.empty()) { set_err(err, err_len, e); return OS_ERR_IO; }
   } catch (const std::exception& ex) {
     set_err(err, err_len, ex.what());
