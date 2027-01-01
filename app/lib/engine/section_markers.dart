@@ -523,3 +523,91 @@ class SectionBook {
     return List.unmodifiable(out);
   }
 }
+
+/// 섹션 마커 편집 상태(순수 로직): 지금 책, 되돌리기 기록, 저장 파일을 읽었는지.
+///
+/// 화면(_MixerScreenState)이 하나 들고 있고, 파일 저장은 화면이 맡는다.
+/// sections.json을 아직 읽지 못한 동안에는 편집을 막는다: 빈 책에 대고 찍은 마커가
+/// 나중에 읽어 온 책으로 덮이거나, 대기 중인 저장이 파일의 기존 마커를 지우지 않도록.
+class SectionNotebook {
+  SectionNotebook({this.historyMax = 20});
+
+  /// 되돌리기 기록을 몇 개까지 남기는가.
+  final int historyMax;
+
+  SectionBook _book = SectionBook();
+  final _history = <SectionBook>[];
+  bool _loaded = false;
+
+  /// 지금 책.
+  SectionBook get book => _book;
+
+  /// 저장해 둔 sections.json을 읽어 왔는가. 거짓이면 편집은 아무것도 하지 않는다.
+  bool get loaded => _loaded;
+
+  /// 되돌릴 기록이 있는가.
+  bool get canUndo => _history.isNotEmpty;
+
+  /// 저장해 둔 책 [saved]를 읽어 왔다. 박자가 이미 준비돼 있으면 [grid]에 맞춘다.
+  void load(SectionBook saved, BeatGrid? grid) {
+    _book = grid == null ? saved : saved.withGrid(grid);
+    _loaded = true;
+  }
+
+  /// 박자 타임라인이 새로 정해졌다(처음 검출, «Marca el 1» 보정, 표시 지우기).
+  ///
+  /// 지금 책뿐 아니라 되돌리기 기록도 새 타임라인에 맞춘다. 기록을 옛 타임라인에 둔 채
+  /// 되돌리면, 남은 마커가 낡은 시각으로 되살아나고 마디 정보도 옛 그리드의 것이 된다.
+  void setGrid(BeatGrid grid) {
+    if (!_loaded) return;
+    _book = _book.withGrid(grid);
+    for (var i = 0; i < _history.length; i++) {
+      _history[i] = _history[i].withGrid(grid);
+    }
+  }
+
+  /// 시각 [sec]에 [type] 마커를 하나 놓는다.
+  ///
+  /// 아직 읽는 중이면 null(아무것도 하지 않는다). 같은 자리에 같은 섹션이 이미 있으면
+  /// [SectionAddResult.added]가 거짓인 결과를 그대로 돌려준다.
+  SectionAddResult? add(SectionType type, double sec, {BeatGrid? grid}) {
+    if (!_loaded) return null;
+    final res = _book.add(type, sec, grid: grid);
+    if (!res.added) return res;
+    _push(_book);
+    _book = res.book;
+    return res;
+  }
+
+  /// [m]을 지운다. 아직 읽는 중이거나 책에 없는 마커면 거짓.
+  bool remove(SectionMarker m) {
+    if (!_loaded) return false;
+    final next = _book.remove(m);
+    if (identical(next, _book)) return false;
+    _push(_book);
+    _book = next;
+    return true;
+  }
+
+  /// [m]의 이름을 [label]로 바꾼다. 아직 읽는 중이거나 이름이 그대로면 거짓.
+  bool rename(SectionMarker m, String label) {
+    if (!_loaded) return false;
+    final next = _book.rename(m, label);
+    if (identical(next, _book)) return false;
+    _push(_book);
+    _book = next;
+    return true;
+  }
+
+  /// 되돌리기. 되돌릴 기록이 없거나 아직 읽는 중이면 거짓.
+  bool undo() {
+    if (!_loaded || _history.isEmpty) return false;
+    _book = _history.removeLast();
+    return true;
+  }
+
+  void _push(SectionBook before) {
+    _history.add(before);
+    if (_history.length > historyMax) _history.removeAt(0);
+  }
+}

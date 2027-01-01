@@ -63,16 +63,35 @@ class WorshipPadEngine {
   static constexpr int kVoices = 13;
   static constexpr int kWaveSize = 2048;
 
+  // Coeficientes de un biquad.
   struct Biquad {
     double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-    double z1 = 0, z2 = 0;  // estado (forma directa II traspuesta)
-    double process(double x) {
-      const double y = b0 * x + z1;
-      z1 = b1 * x - a1 * y + z2;
-      z2 = b2 * x - a2 * y;
+  };
+
+  // Estado de un biquad en UN canal (forma directa II traspuesta).
+  struct BiquadState {
+    double z1 = 0, z2 = 0;
+    double process(const Biquad& c, double x) {
+      const double y = c.b0 * x + z1;
+      z1 = c.b1 * x - c.a1 * y + z2;
+      z2 = c.b2 * x - c.a2 * y;
       return y;
     }
     void clear() { z1 = z2 = 0; }
+  };
+
+  // Filtro estéreo: los dos canales comparten coeficientes pero cada uno lleva su propio
+  // estado (z1/z2). Con un solo estado, la salida derecha consumiría el estado que dejó la
+  // izquierda y los dos canales quedarían mezclados.
+  struct StereoBiquad {
+    Biquad coeffs;
+    BiquadState l, r;
+    double process_l(double x) { return l.process(coeffs, x); }
+    double process_r(double x) { return r.process(coeffs, x); }
+    void clear() {
+      l.clear();
+      r.clear();
+    }
   };
 
   // Una tecla que suena: 13 fases, vibrato, deriva, ruido de arco y ataque suave.
@@ -135,8 +154,9 @@ class WorshipPadEngine {
   double tone_ = 0.55, motion_ = 0.35, volume_ = 0.8;
   double lfo_phase_ = 0, am_phase_ = 0;
   double am_rate_ = 0.09;
-  // Filtros del bus (Tone) + cuerpo + aire + filtro de la reverberación.
-  Biquad hp_, lp1_, lp2_, body_, rasp_, air_, wet_tone_l_, wet_tone_r_;
+  // Filtros del bus (Tone) + cuerpo + aire + filtro de la reverberación. Cada uno con
+  // estado independiente por canal.
+  StereoBiquad hp_, lp1_, lp2_, body_, rasp_, air_, wet_tone_l_, wet_tone_r_;
   // Coro: 3 delays con LFO propio y panorama (3 regiones en un búfer circular).
   double chorus_ms_[3] = {12, 19, 26};
   double chorus_rate_[3] = {0.55, 0.81, 1.07};

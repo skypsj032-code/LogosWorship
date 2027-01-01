@@ -172,6 +172,47 @@ PresetPlan? buildPresetPlan(WorshipPreset preset, List<Stem> stems) {
   return plan.hasAudible ? plan : null;
 }
 
+/// 프리셋 [plan]을 지금 믹스([muted]·[solo]·[volume])에 적용한다. 화면이 하는 일과 같다.
+///
+/// 솔로는 모두 풀리지만, 클릭·가이드(목표가 [PresetTarget.untouched]인 트랙)는 프리셋을
+/// 누르기 전의 실제 들림 상태를 그대로 지킨다. `_state`가 솔로 유무에 따라 달라지므로
+/// 목표를 건너뛰기만 하면 안 된다:
+///   - 솔로 밖에 있던 클릭·가이드는 솔로 때문에 묵음이었는데, 솔로를 풀면 소리가 나 버린다.
+///   - 솔로에 있고 음소거도 되어 있던 클릭·가이드는 솔로 덕에 들렸는데, 솔로를 풀면 꺼져 버린다.
+/// 그래서 솔로를 풀기 전에 각 클릭·가이드의 들림 여부를 기억해 두고, 푼 뒤 [muted]를 그것에 맞춘다.
+void applyPresetPlan(
+  PresetPlan plan, {
+  required Set<Stem> muted,
+  required Set<Stem> solo,
+  required Map<Stem, double> volume,
+}) {
+  // 믹서의 _state와 같은 규칙: 솔로가 있으면 솔로에 든 것만 들린다(음소거여도).
+  bool audible(Stem s) =>
+      solo.isNotEmpty ? solo.contains(s) : !muted.contains(s);
+  final cueAudible = <Stem, bool>{
+    for (final e in plan.targets.entries)
+      if (e.value.audible == null) e.key: audible(e.key),
+  };
+  solo.clear();
+  for (final e in plan.targets.entries) {
+    final t = e.value;
+    if (t.audible == null) continue; // 클릭·가이드: 목표 없음
+    if (t.audible!) {
+      muted.remove(e.key);
+      volume[e.key] = t.gain ?? 1;
+    } else {
+      muted.add(e.key);
+    }
+  }
+  for (final e in cueAudible.entries) {
+    if (e.value) {
+      muted.remove(e.key);
+    } else {
+      muted.add(e.key);
+    }
+  }
+}
+
 /// 지금 믹스가 이 프리셋을 그대로 따르고 있는가(버튼 강조용).
 ///
 /// 솔로가 걸려 있으면 거짓이고, 클릭·가이드 트랙의 상태는 보지 않는다.

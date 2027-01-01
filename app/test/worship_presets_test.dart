@@ -19,19 +19,12 @@ class _Mix {
   final Map<Stem, double> volume;
 
   /// Lo mismo que hace el mezclador al tocar un preset.
-  void apply(PresetPlan plan) {
-    solo.clear();
-    for (final e in plan.targets.entries) {
-      final t = e.value;
-      if (t.audible == null) continue; // clic y guía: no se tocan
-      if (t.audible!) {
-        muted.remove(e.key);
-        volume[e.key] = t.gain ?? 1;
-      } else {
-        muted.add(e.key);
-      }
-    }
-  }
+  void apply(PresetPlan plan) =>
+      applyPresetPlan(plan, muted: muted, solo: solo, volume: volume);
+
+  /// Si la pista se oye ahora mismo (misma regla que el mezclador).
+  bool audible(Stem s) =>
+      solo.isNotEmpty ? solo.contains(s) : !muted.contains(s);
 
   bool follows(PresetPlan plan) =>
       isPresetActive(plan, muted: muted, volume: volume, solo: solo);
@@ -333,6 +326,71 @@ void main() {
       final mix = _Mix(stems)..apply(plan);
       mix.muted.remove(stems[4]); // clic encendido a mano
       expect(mix.follows(plan), isTrue);
+    });
+  });
+
+  group('solo y presets: el clic y la guía no cambian de sonoridad', () {
+    final stems = _tracks(['Vocal', 'Drums', 'Bass', 'Keys', 'Click', 'Guide']);
+    final vocal = stems[0], drums = stems[1], bass = stems[2], keys = stems[3];
+    final click = stems[4], guide = stems[5];
+
+    test('solo en una pista: el clic y la guía que el solo callaba siguen callados', () {
+      // Solo en la batería: el clic y la guía quedaban silenciados por el solo.
+      final mix = _Mix(stems, solo: {drums});
+      expect(mix.audible(click), isFalse);
+      expect(mix.audible(guide), isFalse);
+
+      mix.apply(buildPresetPlan(WorshipPreset.fullBand, stems)!);
+      expect(mix.solo, isEmpty); // el solo se quita…
+      expect(mix.audible(click), isFalse); // …pero el clic no aparece
+      expect(mix.audible(guide), isFalse);
+      expect(mix.audible(drums), isTrue);
+
+      // Otro preset tampoco lo enciende.
+      mix.apply(buildPresetPlan(WorshipPreset.keysOnly, stems)!);
+      expect(mix.audible(click), isFalse);
+      expect(mix.audible(guide), isFalse);
+      expect(mix.audible(keys), isTrue);
+    });
+
+    test('solo en el clic (aunque esté en muted) y guía fuera del solo', () {
+      // El clic está en solo y además en muted: con solo se oye (el solo manda).
+      // La guía está en muted y fuera del solo: no se oye.
+      final mix = _Mix(stems, solo: {click}, muted: {click, guide});
+      expect(mix.audible(click), isTrue);
+      expect(mix.audible(guide), isFalse);
+
+      mix.apply(buildPresetPlan(WorshipPreset.fullBand, stems)!);
+      expect(mix.solo, isEmpty);
+      expect(mix.audible(click), isTrue); // sigue sonando
+      expect(mix.muted.contains(click), isFalse);
+      expect(mix.audible(guide), isFalse); // sigue callado
+      expect(mix.muted.contains(guide), isTrue);
+    });
+
+    test('solo en el clic y en la batería: el clic suena y la guía calla', () {
+      final mix = _Mix(stems, solo: {drums, click}, muted: {click, guide});
+      expect(mix.audible(click), isTrue);
+      expect(mix.audible(guide), isFalse);
+      expect(mix.audible(bass), isFalse); // fuera del solo
+
+      mix.apply(buildPresetPlan(WorshipPreset.keysOnly, stems)!);
+      expect(mix.solo, isEmpty);
+      expect(mix.audible(click), isTrue);
+      expect(mix.audible(guide), isFalse);
+      expect(mix.audible(bass), isFalse); // el preset apaga el bajo igual
+      expect(mix.audible(keys), isTrue);
+    });
+
+    test('sin solo, el estado del clic y de la guía queda igual que antes', () {
+      final mix = _Mix(stems, muted: {guide});
+      expect(mix.audible(click), isTrue);
+      expect(mix.audible(guide), isFalse);
+      mix.apply(buildPresetPlan(WorshipPreset.keysGuitar, stems)!);
+      expect(mix.audible(click), isTrue);
+      expect(mix.audible(guide), isFalse);
+      expect(mix.muted.contains(vocal), isTrue);
+      expect(mix.volume[click], 1.0);
     });
   });
 }

@@ -562,4 +562,135 @@ void main() {
       expect(book.playingIndex(300.0), 1);
     });
   });
+
+  group('SectionNotebook: 편집 세션', () {
+    final g = _grid(); // 120 BPM 4/4: 마디 2초
+
+    test('저장본을 읽기 전에는 편집이 아무것도 하지 않는다', () {
+      final nb = SectionNotebook();
+      expect(nb.loaded, isFalse);
+      expect(nb.add(SectionType.verse, 2.1, grid: g), isNull);
+      expect(nb.book.isEmpty, isTrue);
+      expect(nb.canUndo, isFalse);
+
+      final saved = SectionBook().add(SectionType.chorus, 6.1, grid: g).book;
+      // 읽기 전에는 삭제·이름 바꾸기·되돌리기도 막힌다.
+      expect(nb.remove(saved.markers.first), isFalse);
+      expect(nb.rename(saved.markers.first, 'x'), isFalse);
+      expect(nb.undo(), isFalse);
+      // 읽기 전에 박자가 바뀌어도 아무 일 없다.
+      nb.setGrid(g);
+      expect(nb.book.isEmpty, isTrue);
+
+      // 다 읽으면 저장본이 그대로 지금 책이 된다.
+      nb.load(saved, null);
+      expect(nb.loaded, isTrue);
+      expect(nb.book.markers.single.type, SectionType.chorus);
+      expect(nb.book.markers.single.startSec, 6.0);
+      expect(nb.canUndo, isFalse);
+    });
+
+    test('읽기 전에 누른 추가는 저장본을 채택할 때 사라진다(파일을 덮지 않는다)', () {
+      final nb = SectionNotebook();
+      // 비동기 로딩이 끝나기 전에 사용자가 절 버튼을 눌렀다.
+      expect(nb.add(SectionType.verse, 2.1, grid: g), isNull);
+      final saved = SectionBook().add(SectionType.intro, 0.1, grid: g).book;
+      nb.load(saved, g);
+      expect(nb.book.markers.single.type, SectionType.intro); // 저장돼 있던 인만 남는다
+      expect(nb.book.markers.single.startSec, 0.0);
+    });
+
+    test('읽고 나면 추가·삭제·이름 바꾸기·되돌리기가 되고, 기록을 쌓는다', () {
+      final nb = SectionNotebook()..load(SectionBook(), g);
+      final res = nb.add(SectionType.verse, 2.1, grid: g)!;
+      expect(res.added, isTrue);
+      expect(nb.book.markers.single.startBar, 2);
+      expect(nb.canUndo, isTrue);
+
+      // 같은 자리에 같은 섹션은 두 번 놓지 않는다.
+      final dup = nb.add(SectionType.verse, 2.4, grid: g)!;
+      expect(dup.added, isFalse);
+      expect(nb.book.markers.length, 1);
+
+      nb.add(SectionType.chorus, 10.1, grid: g); // 6마디
+      expect(nb.book.markers.map((m) => m.startBar), [2, 6]);
+
+      final chorus = nb.book.markers.last;
+      expect(nb.rename(chorus, '마지막 후렴'), isTrue);
+      expect(nb.book.markers.last.label, '마지막 후렴');
+      expect(nb.rename(nb.book.markers.last, '마지막 후렴'), isFalse); // 그대로면 거짓
+
+      expect(nb.remove(nb.book.markers.first), isTrue);
+      expect(nb.book.markers.single.startBar, 6);
+      expect(nb.remove(chorus), isFalse); // 이미 없는(바뀐) 마커
+
+      expect(nb.undo(), isTrue); // 삭제 되돌리기
+      expect(nb.book.markers.length, 2);
+      expect(nb.undo(), isTrue); // 이름 바꾸기 되돌리기
+      expect(nb.book.markers.last.label, '후렴');
+      expect(nb.undo(), isTrue); // 후렴 추가 되돌리기
+      expect(nb.book.markers.length, 1);
+      expect(nb.undo(), isTrue); // 절 추가 되돌리기
+      expect(nb.book.isEmpty, isTrue);
+      expect(nb.undo(), isFalse);
+    });
+
+    test('기록은 historyMax개까지만 남긴다', () {
+      final nb = SectionNotebook(historyMax: 2)..load(SectionBook(), g);
+      nb.add(SectionType.intro, 0.1, grid: g);
+      nb.add(SectionType.verse, 2.1, grid: g);
+      nb.add(SectionType.chorus, 6.1, grid: g);
+      expect(nb.undo(), isTrue);
+      expect(nb.undo(), isTrue);
+      expect(nb.undo(), isFalse); // 처음 기록은 밀려났다
+      expect(nb.book.markers.length, 1);
+    });
+
+    test('박자를 고치면 되돌리기 기록도 새 그리드에 맞춘다', () {
+      final nb = SectionNotebook()..load(SectionBook(), g);
+      nb.add(SectionType.verse, 2.1, grid: g); // 2마디 = 2.0초 (120 BPM)
+      nb.add(SectionType.chorus, 10.1, grid: g); // 6마디 = 10.0초
+      expect(nb.book.markers.map((m) => m.startSec), [2.0, 10.0]);
+
+      // «Marca el 1» 보정: 150 BPM 그리드로 바뀜(마디 1.6초).
+      final fast = _grid(bars: 12, bpm: 150);
+      nb.setGrid(fast);
+      expect(nb.book.markers[0].startSec, closeTo(fast.bars[1].start, 0.001));
+      expect(nb.book.markers[1].startSec, closeTo(fast.bars[5].start, 0.001));
+
+      // 되돌리면 절 하나만 남은 책: 옛 그리드(2.0초)가 아니라 새 그리드의 2마디여야 한다.
+      expect(nb.undo(), isTrue);
+      expect(nb.book.markers.single.type, SectionType.verse);
+      expect(nb.book.markers.single.startBar, 2);
+      expect(
+        nb.book.markers.single.startSec,
+        closeTo(fast.bars[1].start, 0.001),
+      );
+      expect(nb.book.bpm, 150);
+      expect(nb.book.totalBars, 12);
+
+      expect(nb.undo(), isTrue);
+      expect(nb.book.isEmpty, isTrue);
+    });
+
+    test('되돌리기 기록의 여러 단계 모두 새 그리드로 맞춰진다', () {
+      final nb = SectionNotebook()..load(SectionBook(), g);
+      nb.add(SectionType.verse, 2.1, grid: g); // 2마디 (2.0초)
+      nb.add(SectionType.chorus, 6.1, grid: g); // 4마디 (6.0초)
+      nb.remove(nb.book.markers.first); // 절 삭제 → 후렴만
+      final fast = _grid(bars: 12, bpm: 150); // 4마디 = 4.8초
+      nb.setGrid(fast);
+      expect(
+        nb.book.markers.single.startSec,
+        closeTo(fast.bars[3].start, 0.001),
+      );
+
+      // 삭제 되돌리기: 두 마커 모두 새 그리드 시각으로 돌아온다.
+      expect(nb.undo(), isTrue);
+      expect(nb.book.markers.length, 2);
+      expect(nb.book.markers[0].startSec, closeTo(fast.bars[1].start, 0.001));
+      expect(nb.book.markers[1].startSec, closeTo(fast.bars[3].start, 0.001));
+      expect(nb.book.markers.map((m) => m.startBar), [2, 4]);
+    });
+  });
 }

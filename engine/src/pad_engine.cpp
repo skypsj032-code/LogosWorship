@@ -216,6 +216,12 @@ void WorshipPadEngine::reset() {
 // Peticiones de control (hilo de audio)
 // ---------------------------------------------------------------------------
 void WorshipPadEngine::apply_requests() {
+  // Primero los ajustes que usan los eventos: si setKeepOnStop(true) y onTransportStop()
+  // llegan entre dos bloques, el stop ya tiene que ver el keep nuevo (y no empezar a
+  // desvanecerse). Igual con los tiempos de fade/crossfade de enable y key.
+  keep_ = keep_req_.load(std::memory_order_relaxed) != 0;
+  fade_sec_ = std::clamp(double(fade_out_req_.load(std::memory_order_relaxed)), 0.0, 30.0);
+  xf_sec_ = std::clamp(double(crossfade_req_.load(std::memory_order_relaxed)), 0.0, 15.0);
   const unsigned es = enabled_seq_.load(std::memory_order_acquire);
   if (es != enabled_seen_) {
     enabled_seen_ = es;
@@ -229,9 +235,6 @@ void WorshipPadEngine::apply_requests() {
   // La tecla: se guarda la última pedida (o -1). Como máximo una por bloque.
   const int k = key_req_.exchange(-1, std::memory_order_acq_rel);
   if (k >= 0 && k < kKeys && k != key_) apply_key(k);
-  keep_ = keep_req_.load(std::memory_order_relaxed) != 0;
-  fade_sec_ = std::clamp(double(fade_out_req_.load(std::memory_order_relaxed)), 0.0, 30.0);
-  xf_sec_ = std::clamp(double(crossfade_req_.load(std::memory_order_relaxed)), 0.0, 15.0);
 }
 
 void WorshipPadEngine::apply_enabled(bool on) {
@@ -394,15 +397,15 @@ void WorshipPadEngine::update_coefficients(double tone, double motion) {
         2 * ((A - 1) - (A + 1) * cw), (A + 1) - (A - 1) * cw - sa);
   };
 
-  highpass(hp_, 65.0, 0.6);
-  lowpass(lp1_, cut1, 0.5);
-  lowpass(lp2_, cut2, 0.5);
-  peaking(body_, 220.0, 0.8, 3.5);
-  peaking(rasp_, 2700.0, 1.1, rasp_db);
-  highshelf(air_, 4300.0, air_db);
+  highpass(hp_.coeffs, 65.0, 0.6);
+  lowpass(lp1_.coeffs, cut1, 0.5);
+  lowpass(lp2_.coeffs, cut2, 0.5);
+  peaking(body_.coeffs, 220.0, 0.8, 3.5);
+  peaking(rasp_.coeffs, 2700.0, 1.1, rasp_db);
+  highshelf(air_.coeffs, 4300.0, air_db);
   // Filtro de la reverberación (Biquad de 2.º orden, 3800 Hz Q 0.5).
-  lowpass(wet_tone_l_, 3800.0, 0.5);
-  lowpass(wet_tone_r_, 3800.0, 0.5);
+  lowpass(wet_tone_l_.coeffs, 3800.0, 0.5);
+  lowpass(wet_tone_r_.coeffs, 3800.0, 0.5);
 }
 
 // ---------------------------------------------------------------------------
@@ -476,26 +479,43 @@ void WorshipPadEngine::render(float* out, int frames) {
   apply_requests();
 
   // Suavizado de Tone/Motion/Volume (constante 80 ms, como setTargetAtTime(0.08)).
+  // k es el coeficiente de UNA muestra: se aplica en cada cuadro del bucle. Aplicarlo una
+  // sola vez por bloque (con k de muestra) alargaba los 80 ms a ~20 s con bloques de 256.
   const double k = 1.0 - std::exp(-1.0 / (0.08 * double(rate_)));
   const double tone_t = clamp01(tone_req_.load(std::memory_order_relaxed));
   const double motion_t = clamp01(motion_req_.load(std::memory_order_relaxed));
   const double vol_t = clamp01(volume_req_.load(std::memory_order_relaxed));
-  tone_ += (tone_t - tone_) * k;
-  motion_ += (motion_t - motion_) * k;
-  volume_ += (vol_t - volume_) * k;
 
-  if (phase_ == Phase::kOff && !cur_.alive && !old_.alive) return;
+  if (phase_ == Phase::kOff && !cur_.alive && !old_.alive) {
+    // Apagado: los parámetros siguen acercándose al objetivo para que al encender no
+    // arranquen con valores viejos. Un solo paso por bloque, con el coeficiente equivalente
+    // a [frames] muestras.
+    const double kb = 1.0 - std::pow(1.0 - k, double(frames));
+    tone_ += (tone_t - tone_) * kb;
+    motion_ += (motion_t - motion_) * kb;
+    volume_ += (vol_t - volume_) * kb;
+    return;
+  }
 
   const double dt = 1.0 / double(rate_);
-  const double master = std::pow(clamp01(volume_), 1.6) * 0.9;
-  const double trem_depth = 0.18 * motion_;
-  const double lfo_rate = 0.06 + 0.35 * motion_;
+  double master = std::pow(clamp01(volume_), 1.6) * 0.9;
+  double trem_depth = 0.18 * motion_;
+  double lfo_rate = 0.06 + 0.35 * motion_;
   const double ca = 1.0 - std::exp(-1.0 / (0.03 * double(rate_)));
   const double cr = 1.0 - std::exp(-1.0 / (0.4 * double(rate_)));
   constexpr double kThresh = 0.1995;  // -14 dB
 
   for (int i = 0; i < frames; ++i) {
-    if ((i & 63) == 0) update_coefficients(tone_, motion_);
+    tone_ += (tone_t - tone_) * k;
+    motion_ += (motion_t - motion_) * k;
+    volume_ += (vol_t - volume_) * k;
+    if ((i & 63) == 0) {
+      // Coeficientes y ganancias cada 64 cuadros (~1,5 ms): basta para 80 ms de suavizado.
+      update_coefficients(tone_, motion_);
+      master = std::pow(clamp01(volume_), 1.6) * 0.9;
+      trem_depth = 0.18 * motion_;
+      lfo_rate = 0.06 + 0.35 * motion_;
+    }
     lfo_phase_ += 2.0 * kPi * lfo_rate * dt;
     if (lfo_phase_ > 2.0 * kPi) lfo_phase_ -= 2.0 * kPi;
     am_phase_ += 2.0 * kPi * am_rate_ * dt;
@@ -534,18 +554,19 @@ void WorshipPadEngine::render(float* out, int frames) {
     }
 
     // Bus: pasa-altos 65 Hz → dos pasa-bajos (Tone) → cuerpo → rasp → air.
-    l = hp_.process(l);
-    r = hp_.process(r);
-    l = lp1_.process(l);
-    r = lp1_.process(r);
-    l = lp2_.process(l);
-    r = lp2_.process(r);
-    l = body_.process(l);
-    r = body_.process(r);
-    l = rasp_.process(l);
-    r = rasp_.process(r);
-    l = air_.process(l);
-    r = air_.process(r);
+    // Cada canal con su propio estado (L y R no comparten z1/z2).
+    l = hp_.process_l(l);
+    r = hp_.process_r(r);
+    l = lp1_.process_l(l);
+    r = lp1_.process_r(r);
+    l = lp2_.process_l(l);
+    r = lp2_.process_r(r);
+    l = body_.process_l(l);
+    r = body_.process_r(r);
+    l = rasp_.process_l(l);
+    r = rasp_.process_r(r);
+    l = air_.process_l(l);
+    r = air_.process_r(r);
 
     // Trémolo lento (AM 0.09 Hz, profundidad 0.18·motion).
     const double trem = 1.0 + trem_depth * std::sin(am_phase_);
@@ -630,8 +651,8 @@ void WorshipPadEngine::render(float* out, int frames) {
       ap_pos_r_[a] = (ap_pos_r_[a] + 1) % nr;
       wet_r = yr;
     }
-    wet_l = wet_tone_l_.process(wet_l);
-    wet_r = wet_tone_r_.process(wet_r);
+    wet_l = wet_tone_l_.process_l(wet_l);
+    wet_r = wet_tone_r_.process_r(wet_r);
 
     // Mezcla seca/mojada (0.78 / 0.62) × volumen × envolvente.
     double out_l = (l * 0.78 + wet_l * 0.62) * master * env;

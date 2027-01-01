@@ -76,13 +76,16 @@ struct Stretcher::Impl {
   float tempo = 1.0f;
   float pitch = 0.0f;
   bool ready = false;
-  bool input_done = false;
+  bool drained = false;  // ya se vació lo que quedaba dentro del procesador al final de la canción
   // Colas desintercaladas por canal, con cabeza de lectura.
   std::vector<float> in_l, in_r, out_l, out_r;
   std::size_t in_head = 0, out_head = 0;
   // Búferes de un bloque (solo se redimensionan al preparar o si cambia el tempo).
   std::vector<float> blk_in_l, blk_in_r, blk_out_l, blk_out_r;
+  // Búferes para flush() del procesador (outputLatency() muestras), reservados en prepare().
+  std::vector<float> flush_l, flush_r;
 
+  double ratio() const { return double(tempo) > 0.01 ? double(tempo) : 1.0; }
   int in_available() const { return int(in_l.size() - in_head); }
   int out_available() const { return int(out_l.size() - out_head); }
 
@@ -122,18 +125,22 @@ struct Stretcher::Impl {
     blk_in_r.assign(std::size_t(kStep), 0.0f);
     blk_out_l.assign(std::size_t(kStep) * 3, 0.0f);
     blk_out_r.assign(std::size_t(kStep) * 3, 0.0f);
-    // Reserva para que las colas no crezcan en el hilo de audio.
+    // Búferes del vaciado final: hasta outputLatency() muestras de salida.
+    const std::size_t flush_len = std::size_t(std::max(1, stretch.outputLatency()));
+    flush_l.assign(flush_len, 0.0f);
+    flush_r.assign(flush_len, 0.0f);
+    // Reserva para que las colas no crezcan en el hilo de audio (incluye la cola del vaciado).
     in_l.reserve(std::size_t(kStep) * 16);
     in_r.reserve(std::size_t(kStep) * 16);
-    out_l.reserve(std::size_t(kStep) * 48);
-    out_r.reserve(std::size_t(kStep) * 48);
+    out_l.reserve(std::size_t(kStep) * 64);
+    out_r.reserve(std::size_t(kStep) * 64);
     in_head = 0;
     out_head = 0;
     in_l.clear();
     in_r.clear();
     out_l.clear();
     out_r.clear();
-    input_done = false;
+    drained = false;
     // Calienta los búferes internos con silencio (que el hilo de audio no reserve memoria).
     float* ins[2] = {blk_in_l.data(), blk_in_r.data()};
     float* outs[2] = {blk_out_l.data(), blk_out_r.data()};
@@ -146,8 +153,7 @@ struct Stretcher::Impl {
   void process_block(int frames) {
     if (frames <= 0) return;
     const int safe = std::min(frames, kStep);
-    const double ratio = double(tempo) > 0.01 ? double(tempo) : 1.0;
-    const int out_frames = std::clamp(int(std::lround(double(safe) / ratio)), 1, kStep * 3);
+    const int out_frames = std::clamp(int(std::lround(double(safe) / ratio())), 1, kStep * 3);
     while (int(blk_out_l.size()) < out_frames) {
       blk_out_l.resize(std::size_t(out_frames));
       blk_out_r.resize(std::size_t(out_frames));
@@ -163,6 +169,44 @@ struct Stretcher::Impl {
     out_r.insert(out_r.end(), blk_out_r.begin(), blk_out_r.begin() + out_frames);
     in_head += std::size_t(safe);
     compact_in();
+  }
+
+  // Saca lo que aún queda retenido dentro de SignalsmithStretch al final de la canción.
+  // Según su README: primero se le dan inputLatency() muestras de silencio para que su
+  // tiempo de proceso llegue al final de la entrada, y después se leen outputLatency()
+  // muestras con flush() (la cola que todavía estaba en su ventana de síntesis).
+  void drain_processor() {
+    if (drained || !ready) return;
+    drained = true;
+    // 1) Silencio de cola, en bloques de kStep, hasta cubrir la latencia de entrada.
+    int remaining = std::max(0, stretch.inputLatency());
+    while (remaining > 0) {
+      const int n = std::min(remaining, kStep);
+      const int out_frames = std::clamp(int(std::lround(double(n) / ratio())), 1, kStep * 3);
+      while (int(blk_out_l.size()) < out_frames) {
+        blk_out_l.resize(std::size_t(out_frames));
+        blk_out_r.resize(std::size_t(out_frames));
+      }
+      std::fill(blk_in_l.begin(), blk_in_l.end(), 0.0f);
+      std::fill(blk_in_r.begin(), blk_in_r.end(), 0.0f);
+      float* ins[2] = {blk_in_l.data(), blk_in_r.data()};
+      float* outs[2] = {blk_out_l.data(), blk_out_r.data()};
+      stretch.process(ins, n, outs, out_frames);
+      out_l.insert(out_l.end(), blk_out_l.begin(), blk_out_l.begin() + out_frames);
+      out_r.insert(out_r.end(), blk_out_r.begin(), blk_out_r.begin() + out_frames);
+      remaining -= n;
+    }
+    // 2) flush(): la salida retenida en la síntesis. Los búferes ya están dimensionados en
+    // prepare(); si acaso cambiaran, se redimensionan aquí.
+    const int tail = std::max(1, stretch.outputLatency());
+    if (int(flush_l.size()) < tail) {
+      flush_l.resize(std::size_t(tail), 0.0f);
+      flush_r.resize(std::size_t(tail), 0.0f);
+    }
+    float* outs[2] = {flush_l.data(), flush_r.data()};
+    stretch.flush(outs, tail);
+    out_l.insert(out_l.end(), flush_l.begin(), flush_l.begin() + tail);
+    out_r.insert(out_r.end(), flush_r.begin(), flush_r.begin() + tail);
   }
 };
 
@@ -201,8 +245,10 @@ void Stretcher::putSamples(const float* interleaved, int frames) {
 }
 void Stretcher::flush() {
   Impl& d = *impl_;
+  if (!d.ready) return;
   while (d.in_available() > 0) d.process_block(std::min(kStep, d.in_available()));
-  d.input_done = true;
+  // El procesador retiene todavía outputLatency() muestras dentro: se vacían a la cola.
+  d.drain_processor();
 }
 int Stretcher::receiveSamples(float* interleaved, int frames) {
   Impl& d = *impl_;
@@ -226,7 +272,7 @@ void Stretcher::clear() {
   d.out_r.clear();
   d.in_head = 0;
   d.out_head = 0;
-  d.input_done = false;
+  d.drained = false;
 }
 
 }  // namespace openstems
