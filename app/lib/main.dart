@@ -629,7 +629,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       }
       // Los datos solo valen si la carpeta es de una única canción.
       if (multi || songs.length == 1) {
-        for (final f in multi ? const {'mix.json'} : songDataFiles) {
+        for (final f
+            in multi ? const {'mix.json', 'sections.json'} : songDataFiles) {
           if (!files.containsKey(f)) continue;
           await _platform.invokeMethod<void>('copyFromUri', {
             'uri': files[f],

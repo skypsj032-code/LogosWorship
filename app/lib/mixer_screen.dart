@@ -14,10 +14,12 @@ import 'engine/chord_shapes.dart';
 import 'engine/chords.dart';
 import 'engine/export.dart';
 import 'engine/lyrics.dart';
+import 'engine/section_markers.dart';
 import 'engine/song_mix.dart';
 import 'engine/stem_player.dart';
 import 'ui/chord_diagram.dart';
 import 'ui/palette.dart';
+import 'ui/section_marker_bar.dart';
 import 'worship_presets.dart';
 
 /// Reproductor en 5 pestañas: Mezcla (focos por pista), Letra, Acordes, Diagramas y En vivo.
@@ -122,6 +124,12 @@ class _MixerScreenState extends State<MixerScreen> {
   final _chordsProgress = ValueNotifier<double>(0);
   BeatGrid? _beats;
   String? _beatsError;
+  // 1회 탭 섹션 마커(sections.json): 곡마다 한 벌. 되돌리기용으로 바꾸기 전 책을 쌓아 둔다.
+  SectionBook _sections = SectionBook();
+  bool _sectionsLoaded = false;
+  final _sectionHistory = <SectionBook>[];
+  static const _sectionHistoryMax = 20;
+  Future<void> _sectionSaving = Future<void>.value();
   // Metrónomo: elegido una vez, vale para todas las canciones de la sesión.
   static bool _clickOn = false;
   static double _clickVol = 1.0;
@@ -183,6 +191,9 @@ class _MixerScreenState extends State<MixerScreen> {
         }
         if (mounted) setState(() => _mixWave = mix);
       }, onError: (_) {});
+      // 박자는 단일 MR·멀티트랙 모두에서 섹션 마커 스냅에 쓴다.
+      _loadBeats();
+      _loadSections();
       if (!_player!.multitrack) _analyze();
     } on StateError catch (e) {
       _error = e.message;
@@ -218,6 +229,11 @@ class _MixerScreenState extends State<MixerScreen> {
     Lyrics.cached(widget.stemsDir).then((l) {
       if (mounted && l != null) _setLyrics(l);
     });
+  }
+
+  /// 곡의 박자 타임라인(beats.json). 없으면 엔진이 한 번 검출한다 — 스템 이름이 없는
+  /// 단일 MR(track01.wav)·멀티트랙도 엔진이 MR 트랙을 합쳐 검출한다.
+  void _loadBeats() {
     BeatGrid.load(
       widget.stemsDir,
       modelPath: '${widget.modelsDir}/$beatModelFile',
@@ -232,6 +248,18 @@ class _MixerScreenState extends State<MixerScreen> {
         }
       },
     );
+  }
+
+  /// 저장해 둔 섹션 마커(sections.json).
+  void _loadSections() {
+    SectionBook.load(widget.stemsDir).then((b) {
+      if (!mounted) return;
+      setState(() {
+        // 박자가 먼저 준비돼 있으면 그 마디 시각에 맞춘다.
+        _sections = _beats == null ? b : b.withGrid(_beats);
+        _sectionsLoaded = true;
+      });
+    });
   }
 
   @override
@@ -585,12 +613,153 @@ class _MixerScreenState extends State<MixerScreen> {
 
   /// Pone la cuadrícula de pulsos: clic, metrónomo visual y cuadros de acordes.
   void _useGrid(BeatGrid b) {
-    _player?.setClicks(b.beats, b.downbeats);
-    _player?.setClickVolume(_clickOn ? _clickVol : 0);
+    // El clic solo vale para canciones separadas (las de 4/6 pistas con metrónomo).
+    if (!(_player?.multitrack ?? false)) {
+      _player?.setClicks(b.beats, b.downbeats);
+      _player?.setClickVolume(_clickOn ? _clickVol : 0);
+    }
     setState(() {
       _beats = b;
       _barChords = null;
       _shownRow = -2;
+      // 마디로 찍어 둔 마커가 있으면 그 마디 첫 박 시각을 새 타임라인에 맞춘다.
+      if (_sectionsLoaded && _sections.markers.isNotEmpty) {
+        _sections = _sections.withGrid(b);
+      }
+    });
+  }
+
+  /// 섹션 마커 바: 박자 상태 안내와 함께 지금 책을 보여 준다.
+  Widget _sectionBar() {
+    final b = _beats;
+    final String status;
+    if (b != null && (b.bars.isNotEmpty || b.beats.isNotEmpty)) {
+      status = b.bars.isNotEmpty
+          ? tr(
+              'Toca y se pega al primer tiempo del compás más cercano',
+              'Taps snap to the nearest bar downbeat',
+              '누르면 가장 가까운 마디 첫 박에 붙어요',
+            )
+          : tr(
+              'Toca y se pega al pulso más cercano',
+              'Taps snap to the nearest beat',
+              '누르면 가장 가까운 박에 붙어요',
+            );
+    } else if (b != null) {
+      status = _sectionNoGrid;
+    } else if (_beatsError != null) {
+      status = _sectionNoGrid;
+    } else {
+      status = tr('Calculando los pulsos…', 'Finding the beat…', '박자 계산 중…');
+    }
+    return SectionMarkerBar(
+      book: _sections,
+      position: _pos,
+      status: status,
+      onAdd: _addSection,
+      onSeek: _seekSection,
+      onDelete: _deleteSection,
+      onRename: _renameSection,
+      onUndo: _sectionHistory.isEmpty ? null : _undoSection,
+    );
+  }
+
+  String get _sectionNoGrid => tr(
+    'Sin pulsos: se marca la hora exacta en que tocas',
+    'No beat grid: marks the exact time you tap',
+    '박자 없음 · 누른 시각 그대로 찍어요',
+  );
+
+  /// 재생 중 버튼 한 번: 지금 위치에 섹션 마커를 찍어 sections.json에 저장한다.
+  /// 박자가 있으면 가까운 마디 첫 박(없으면 박)으로 스냅된 결과가 돌아온다.
+  void _addSection(SectionType type) {
+    final p = _player;
+    if (p == null) return;
+    final res = _sections.add(
+      type,
+      p.position.inMicroseconds / 1e6,
+      grid: _beats,
+    );
+    if (!res.added) {
+      // 같은 자리에 같은 섹션이 이미 있다(두 번 눌림).
+      HapticFeedback.selectionClick();
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _pushSectionHistory(_sections);
+      _sections = res.book;
+    });
+    _saveSections();
+  }
+
+  void _pushSectionHistory(SectionBook before) {
+    _sectionHistory.add(before);
+    if (_sectionHistory.length > _sectionHistoryMax) {
+      _sectionHistory.removeAt(0);
+    }
+  }
+
+  void _undoSection() {
+    if (_sectionHistory.isEmpty) return;
+    HapticFeedback.selectionClick();
+    setState(() => _sections = _sectionHistory.removeLast());
+    _saveSections();
+  }
+
+  void _deleteSection(SectionMarker m) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _pushSectionHistory(_sections);
+      _sections = _sections.remove(m);
+    });
+    _saveSections();
+  }
+
+  void _renameSection(SectionMarker m, String label) {
+    final next = _sections.rename(m, label);
+    if (identical(next, _sections)) return;
+    setState(() {
+      _pushSectionHistory(_sections);
+      _sections = next;
+    });
+    _saveSections();
+  }
+
+  /// 마커를 누르면 그 시작 시각으로 바로 이동한다.
+  void _seekSection(SectionMarker m) {
+    final p = _player;
+    if (p == null) return;
+    HapticFeedback.selectionClick();
+    final t = Duration(microseconds: (m.startSec * 1e6).round());
+    p.seek(
+      t < Duration.zero ? Duration.zero : (t > p.duration ? p.duration : t),
+    );
+    _update();
+  }
+
+  void _saveSections() {
+    // 저장은 차례차례: 빠르게 두 번 찍어도 나중 상태가 먼저 쓰인 것을 덮지 않는다.
+    final dir = widget.stemsDir;
+    final book = _sections;
+    _sectionSaving = _sectionSaving.then((_) => book.save(dir)).catchError((
+      Object e,
+    ) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                tr(
+                  'No se pudieron guardar las marcas de sección: $e',
+                  'Couldn\'t save the section marks: $e',
+                  '섹션 마커를 저장하지 못했어요: $e',
+                ),
+              ),
+            ),
+          );
+      }
     });
   }
 
@@ -776,7 +945,7 @@ class _MixerScreenState extends State<MixerScreen> {
                   ),
                 )
               else ...[
-                if (_visualOn && _beats != null) _visualBeat(),
+                if (_visualOn && _beats != null && !p.multitrack) _visualBeat(),
                 _Tabs(multitrack: p.multitrack),
                 Expanded(
                   // En «En vivo» (la última) el dedo mueve volúmenes: no cambia de pestaña.
@@ -840,6 +1009,7 @@ class _MixerScreenState extends State<MixerScreen> {
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       children: [
         _presetBar(),
+        _sectionBar(),
         for (final s in _player!.stems) ...[
           Row(
             children: [
@@ -1015,6 +1185,7 @@ class _MixerScreenState extends State<MixerScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       children: [
+        _sectionBar(),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: Text(tr('Salida dividida', 'Split output', '분할 출력')),
