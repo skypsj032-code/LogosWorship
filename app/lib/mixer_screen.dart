@@ -17,9 +17,11 @@ import 'engine/lyrics.dart';
 import 'engine/section_markers.dart';
 import 'engine/song_mix.dart';
 import 'engine/stem_player.dart';
+import 'engine/worship_pad.dart';
 import 'ui/chord_diagram.dart';
 import 'ui/palette.dart';
 import 'ui/section_marker_bar.dart';
+import 'ui/worship_pad_bar.dart';
 import 'worship_presets.dart';
 
 /// Reproductor en 5 pestañas: Mezcla (focos por pista), Letra, Acordes, Diagramas y En vivo.
@@ -141,6 +143,9 @@ class _MixerScreenState extends State<MixerScreen> {
   int _shownRow = -2; // última fila de la cuadrícula llevada arriba
   final _taps = <double>[]; // «Marca el 1»: toques en segundos de la canción
   String? _tapMsg;
+  // 12키 워십 패드: 곡 사이·멘트 구간을 채운다. 소리 합성은 C++ 패드 엔진(미컴파일)이 맡을
+  // 예정이고, 여기서는 조작 상태(키·음색·정지 시 동작·진행)만 들고 있는다.
+  WorshipPadState _pad = const WorshipPadState();
   bool _meterHelp =
       false; // «¿Para qué sirve?» abierto en el panel del metrónomo
 
@@ -288,11 +293,18 @@ class _MixerScreenState extends State<MixerScreen> {
       meters |= shown != _meter[s];
       _meter[s] = shown;
     }
+    // 패드: 곡이 멈추면 설정(유지/페이드아웃)대로 움직이고, 재생이 시작되면 다시 올린다.
+    var pad = _pad;
+    if (playing != _playing) {
+      pad = playing ? pad.onPlay() : pad.onStop();
+    }
+    pad = pad.advance(0.033);
     // Solo se redibuja si algo cambió (en pausa no gasta batería).
-    if (pos != _pos || playing != _playing || meters) {
+    if (pos != _pos || playing != _playing || meters || pad != _pad) {
       setState(() {
         _pos = pos;
         _playing = playing;
+        _pad = pad;
       });
     }
   }
@@ -512,6 +524,30 @@ class _MixerScreenState extends State<MixerScreen> {
       ),
     );
   }
+
+  /// 패드 상태를 바꾼다. 바뀐 것이 없으면 다시 그리지 않는다.
+  void _setPad(WorshipPadState Function(WorshipPadState) change) {
+    final next = change(_pad);
+    if (next == _pad) return;
+    setState(() => _pad = next);
+  }
+
+  /// 12키 워십 패드 바 — 라이브 탭에서 곡 사이·멘트 구간을 채운다.
+  Widget _padBar() => WorshipPadBar(
+    state: _pad,
+    onEnabled: (v) {
+      HapticFeedback.selectionClick();
+      _setPad((s) => s.setEnabled(v));
+    },
+    onKey: (k) {
+      HapticFeedback.selectionClick();
+      _setPad((s) => s.setKey(k));
+    },
+    onTone: (v) => _setPad((s) => s.withTone(v)),
+    onMotion: (v) => _setPad((s) => s.withMotion(v)),
+    onVolume: (v) => _setPad((s) => s.withVolume(v)),
+    onKeep: (v) => _setPad((s) => s.withKeepOnStop(v)),
+  );
 
   // Si la pantalla se apaga, la app se oculta y la canción se pausa: en directo no puede pasar.
   void _keepScreenOn(bool on) =>
@@ -1255,6 +1291,10 @@ class _MixerScreenState extends State<MixerScreen> {
               ),
             ],
           ),
+        const SizedBox(height: 8),
+        const Divider(),
+        _padBar(),
+        const SizedBox(height: 8),
         for (final s in _stemRows.expand((r) => r)) ...[
           const SizedBox(height: 12),
           Row(
