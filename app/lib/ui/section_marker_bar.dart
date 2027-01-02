@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 
 import '../engine/section_markers.dart';
 import 'palette.dart';
+import 'section_guide.dart';
 import 'theme.dart';
 
 class SectionMarkerBar extends StatelessWidget {
@@ -85,22 +86,34 @@ class SectionMarkerBar extends StatelessWidget {
                 children: [
                   Icon(Icons.bookmark_rounded, size: 20, color: cs.primary),
                   const SizedBox(width: Spacing.sm),
-                  Text(
-                    tr('Marcas de sección', 'Section marks', '섹션 마커'),
-                    style: t.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      color: cs.onSurface,
-                    ),
-                  ),
-                  const SizedBox(width: Spacing.sm),
                   Expanded(
-                    child: Text(
-                      status ?? _statusText,
-                      style: small,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            tr('Marcas de sección', 'Section marks', '섹션 마커'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: Spacing.sm),
+                        Flexible(
+                          child: Text(
+                            status ?? _statusText,
+                            style: small,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
+                  // «?» 가이드: 인·절·프리·후렴·브릿지·아웃을 한눈에 (48 dp).
+                  const SectionGuideButton(),
                   TextButton.icon(
                     key: const ValueKey('section-undo'),
                     style: TextButton.styleFrom(

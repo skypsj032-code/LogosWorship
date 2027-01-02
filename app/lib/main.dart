@@ -17,6 +17,7 @@ import 'engine/song_import.dart';
 import 'engine/separation_job.dart';
 import 'engine/stem_player.dart';
 import 'engine/track_kind.dart';
+import 'engine/song_pair.dart';
 import 'licenses.dart';
 import 'mixer_screen.dart';
 import 'models_screen.dart';
@@ -277,6 +278,12 @@ class Song {
   /// Tipo actual (incluye un cambio hecho en esta pantalla).
   TrackKind get kind => _kindOverride ?? _savedKind;
 
+  /// AR/MR 짝(song.json의 pair id). 짝이 없으면 null.
+  late final String? pairId = SongPairStore.pairIdOf(dir.path);
+
+  /// 짝으로 연결된 다른 곡의 이름 (목록을 훑은 뒤 [_scanSongs]가 채운다).
+  String? pairedWith;
+
   bool setKind(TrackKind kind) {
     final ok = TrackKindStore.save(dir.path, kind);
     if (ok) _kindOverride = kind;
@@ -460,20 +467,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void _scanSongs() {
     final root = Directory('${_info!.filesDir}/stems');
     if (!root.existsSync()) return;
-    final songs =
-        root
-            .listSync()
-            .whereType<Directory>()
-            .where(
-              (d) =>
-                  File('${d.path}/${Stem.trackName(0)}.wav').existsSync() ||
-                  _stemFiles.every(
-                    (s) => File('${d.path}/$s.wav').existsSync(),
-                  ),
-            )
-            .map(Song.new)
-            .toList()
-          ..sort((a, b) => b.modified.compareTo(a.modified));
+    final songs = root
+        .listSync()
+        .whereType<Directory>()
+        .where(
+          (d) =>
+              File('${d.path}/${Stem.trackName(0)}.wav').existsSync() ||
+              _stemFiles.every((s) => File('${d.path}/$s.wav').existsSync()),
+        )
+        .map(Song.new)
+        .toList();
+    // 짝(pair id)이 같은 두 곡을 서로 표시한다(상대가 없으면 단일 곡).
+    final byPair = <String, List<Song>>{};
+    for (final s in songs) {
+      final id = s.pairId;
+      if (id != null) (byPair[id] ??= []).add(s);
+    }
+    for (final group in byPair.values) {
+      for (final s in group) {
+        final others = group
+            .where((o) => o.dir.path != s.dir.path)
+            .map((o) => o.name)
+            .toList();
+        s.pairedWith = others.isEmpty ? null : others.first;
+      }
+    }
+    songs.sort((a, b) => b.modified.compareTo(a.modified));
     setState(() => _songs = songs);
   }
 
@@ -1005,6 +1024,35 @@ class _LibraryScreenState extends State<LibraryScreen> {
               onTap: () => Navigator.pop(context, 'kind'),
             ),
             ListTile(
+              key: const ValueKey('song-pair-action'),
+              leading: Icon(
+                song.pairedWith != null
+                    ? Icons.link_rounded
+                    : Icons.link_off_rounded,
+              ),
+              title: Text(
+                tr(
+                  'Emparejar AR/MR (versión pareja)',
+                  'Pair AR/MR (paired version)',
+                  '짝 버전 연결 (AR/MR)',
+                ),
+              ),
+              subtitle: Text(
+                song.pairedWith != null
+                    ? tr(
+                        'Con «${song.pairedWith}» · cambiar o quitar',
+                        'With “${song.pairedWith}” · change or unlink',
+                        '「${song.pairedWith}」과(와) 연결됨 · 바꾸기·해제',
+                      )
+                    : tr(
+                        'Junta la original (AR) y el acompañamiento (MR) de esta canción',
+                        'Join this song’s original (AR) and backing (MR)',
+                        '원곡(AR)과 반주(MR)를 한 곡처럼 묶어요',
+                      ),
+              ),
+              onTap: () => Navigator.pop(context, 'pair'),
+            ),
+            ListTile(
               leading: Icon(Icons.delete_outline, color: Palette.danger),
               title: Text(
                 tr('Borrar canción', 'Delete song', '반주 삭제'),
@@ -1021,6 +1069,145 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (action == 'delete') await _confirmDelete(song);
     if (action == 'complete' && !_running) await _makeComplete(song);
     if (action == 'kind') await _changeKind(song);
+    if (action == 'pair') await _linkPairSheet(song);
+  }
+
+  /// «짝 버전 연결 (AR/MR)»: 다른 곡을 골라 AR/MR 짝으로 묶거나, 이미 묶였으면 푼다.
+  Future<void> _linkPairSheet(Song song) async {
+    final paired = song.pairedWith != null;
+    final candidates = _songs
+        .where((s) => s.dir.path != song.dir.path && s.name != song.pairedWith)
+        .toList();
+    final choice = await showModalBottomSheet<Object>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) {
+        final t = Theme.of(context).textTheme;
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(0, 0, 0, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
+                  child: Text(
+                    tr(
+                      'Emparejar ${song.name}',
+                      'Pair ${song.name}',
+                      '「${song.name}」 짝 연결',
+                    ),
+                    style: t.titleMedium,
+                    maxLines: 2,
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                  child: Text(
+                    paired
+                        ? tr(
+                            'Ya emparejada con «${song.pairedWith}». Elige otra o quítala.',
+                            'Already paired with “${song.pairedWith}”. Pick another or unlink.',
+                            '「${song.pairedWith}」과(와) 연결돼 있어요. 다른 곡을 고르거나 해제하세요.',
+                          )
+                        : tr(
+                            'Elige la otra versión (original AR o acompañamiento MR).',
+                            'Pick the other version (original AR or backing MR).',
+                            '다른 버전(원곡 AR 또는 반주 MR)을 골라 주세요.',
+                          ),
+                    style: t.bodySmall?.copyWith(color: Palette.muted),
+                  ),
+                ),
+                if (paired)
+                  ListTile(
+                    key: const ValueKey('pair-unlink'),
+                    leading: Icon(
+                      Icons.link_off_rounded,
+                      color: Palette.danger,
+                    ),
+                    title: Text(
+                      tr('Quitar la pareja', 'Unlink', '짝 연결 해제'),
+                      style: TextStyle(color: Palette.danger),
+                    ),
+                    onTap: () => Navigator.pop(context, 'unlink'),
+                  ),
+                if (candidates.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
+                    child: Text(
+                      tr(
+                        'No hay otra canción para emparejar.',
+                        'There is no other song to pair with.',
+                        '연결할 다른 곡이 없어요.',
+                      ),
+                      style: TextStyle(color: Palette.muted),
+                    ),
+                  ),
+                for (final other in candidates)
+                  ListTile(
+                    key: ValueKey('pair-pick-${other.name}'),
+                    leading: TrackKindBadge(kind: other.kind),
+                    title: Text(
+                      other.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => Navigator.pop(context, other),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (choice == null || !mounted) return;
+    final root = '${_info!.filesDir}/stems';
+    if (choice is Song) {
+      if (!SongPairStore.link(song.dir.path, choice.dir.path)) {
+        _message(
+          tr(
+            'No se pudo emparejar las canciones',
+            'Couldn\'t pair the songs',
+            '짝으로 연결하지 못했어요',
+          ),
+        );
+        return;
+      }
+      // 짝은 AR과 MR: 두 곡이 같은 유형이거나 모르면 서로 반대로 맞춘다.
+      var ka = song.kind;
+      if (ka == TrackKind.unknown) ka = guessTrackKind(song.name).kind;
+      if (ka == TrackKind.unknown) ka = TrackKind.mr;
+      var kb = choice.kind;
+      if (kb == TrackKind.unknown) kb = guessTrackKind(choice.name).kind;
+      if (kb == TrackKind.unknown || kb == ka) {
+        kb = ka == TrackKind.ar ? TrackKind.mr : TrackKind.ar;
+      }
+      song.setKind(ka);
+      choice.setKind(kb);
+      _scanSongs();
+      _message(
+        tr(
+          'Emparejadas: ${song.name} y ${choice.name}',
+          'Paired: ${song.name} and ${choice.name}',
+          '짝으로 연결했어요: ${song.name} ↔ ${choice.name}',
+        ),
+      );
+      return;
+    }
+    if (choice == 'unlink') {
+      final ok = SongPairStore.unlink(song.dir.path, stemsRoot: root);
+      _scanSongs();
+      _message(
+        ok
+            ? tr('Pareja quitada', 'Unlinked', '짝 연결을 해제했어요')
+            : tr(
+                'No se pudo quitar la pareja',
+                'Couldn\'t unlink',
+                '짝 연결을 해제하지 못했어요',
+              ),
+      );
+    }
   }
 
   /// Cambia el tipo MR/AR de una canción ya guardada y lo deja en song.json.
@@ -1382,6 +1569,7 @@ class _SongTile extends StatelessWidget {
     final meta = [
       if (d != null) fmtTime(d),
       korean ? '${m.month}월 ${m.day}일' : '${m.day} ${_months[m.month - 1]}',
+      if (song.pairedWith != null) 'AR+MR',
     ].join(' · ');
     return ListTile(
       enabled: enabled,

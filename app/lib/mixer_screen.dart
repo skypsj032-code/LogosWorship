@@ -19,12 +19,14 @@ import 'engine/section_markers.dart';
 import 'engine/section_queue.dart';
 import 'engine/service_lock.dart';
 import 'engine/song_mix.dart';
+import 'engine/song_pair.dart';
 import 'engine/stem_player.dart';
 import 'engine/track_kind.dart';
 import 'engine/worship_pad.dart';
 import 'engine/worship_pad_bridge.dart';
 import 'stage_mode_screen.dart';
 import 'ui/chord_diagram.dart';
+import 'ui/lyrics_sync_editor.dart';
 import 'ui/palette.dart';
 import 'ui/section_marker_bar.dart';
 import 'ui/service_lock_button.dart';
@@ -43,6 +45,7 @@ class MixerScreen extends StatefulWidget {
     required this.modelsDir,
     required this.threads,
     this.player,
+    this.playerFactory,
     this.initialBook,
     this.initialGrid,
   });
@@ -54,6 +57,10 @@ class MixerScreen extends StatefulWidget {
   /// 테스트용: 네이티브 라이브러리 없이 이미 열어 둔 재생자를 넣는다. 평소에는 null.
   @visibleForTesting
   final StemPlayer? player;
+
+  /// 테스트용: 짝 곡으로 전환할 때 폴더별 재생자를 만드는 공장. 평소에는 null(네이티브).
+  @visibleForTesting
+  final StemPlayer Function(String dir)? playerFactory;
 
   /// 테스트용: beats.json·sections.json 파일을 읽는 대신 처음부터 들고 있을 마커·박자.
   @visibleForTesting
@@ -112,6 +119,14 @@ double _fromFrac(double f) {
 }
 
 class _MixerScreenState extends State<MixerScreen> {
+  // 곡 폴더·제목은 AR/MR 짝 전환으로 바뀔 수 있다(처음에는 위젯이 준 값).
+  late String _dir = widget.stemsDir;
+  late String _title = widget.title;
+  // 짝 전환·재로딩 세대: 늦게 도착한 이전 곡의 비동기 결과를 버린다.
+  int _loadGen = 0;
+  // 짝 곡(AR ↔ MR) 폴더와 그 유형. 없으면 null.
+  String? _pairDir;
+  TrackKind? _pairKind;
   StemPlayer? _player;
   String? _error;
   Timer? _tick;
@@ -152,7 +167,8 @@ class _MixerScreenState extends State<MixerScreen> {
   BeatGrid? _beats;
   String? _beatsError;
   // 1회 탭 섹션 마커(sections.json): 곡마다 한 벌. 되돌리기 기록과 로딩 여부도 여기 담긴다.
-  final _sections = SectionNotebook();
+  // (AR/MR 짝 전환 때 새 곡의 책으로 바꾼다.)
+  SectionNotebook _sections = SectionNotebook();
   Future<void> _sectionSaving = Future<void>.value();
   // Metrónomo: elegido una vez, vale para todas las canciones de la sesión.
   static bool _clickOn = false;
@@ -180,7 +196,7 @@ class _MixerScreenState extends State<MixerScreen> {
   // Stage Mode 화면에 흘려보내는 최신 상태.
   late final ValueNotifier<StageModeState> _stage = ValueNotifier(
     StageModeState(
-      title: widget.title,
+      title: _title,
       snapshot: _queue.snapshot(posSec: 0, playing: false, durationSec: 0),
       pad: _pad,
       locked: _lock.locked,
@@ -209,6 +225,12 @@ class _MixerScreenState extends State<MixerScreen> {
   final _lyricsProgress = ValueNotifier<double>(0);
   List<GlobalKey> _lineKeys = const [];
   int _shownLine = -2; // última línea llevada a la vista
+  // «섹션 태그» 편집 모드: 줄을 누르면 절·후렴… 태그 시트가 열린다.
+  bool _lyricsTagMode = false;
+  // 되돌리기 기록 (구간 자동 추천 적용·태그 변경·가사 불러오기 등).
+  final _lyricsUndo = <Lyrics>[];
+  // 수동 싱크 편집기에 넘기는 지금 재생 위치(33 ms 틱마다 갱신).
+  final _posNotifier = ValueNotifier<Duration>(Duration.zero);
   // Acordes colocados sobre la letra; se recalculan si cambia la letra o el nivel.
   (Lyrics, ChordChart, List<List<PlacedChord>>)? _placed;
 
@@ -216,7 +238,9 @@ class _MixerScreenState extends State<MixerScreen> {
   void initState() {
     super.initState();
     try {
-      _player = widget.player ?? StemPlayer.open(widget.stemsDir);
+      _player =
+          widget.player ??
+          (widget.playerFactory?.call(_dir) ?? StemPlayer.open(_dir));
       _padBridge = _player!.pad..applyAll(_pad);
       for (final s in _player!.stems) {
         _volume[s] = 1;
@@ -225,40 +249,18 @@ class _MixerScreenState extends State<MixerScreen> {
       }
       _restoreMix();
       _kind = TrackKindStore.load(
-        widget.stemsDir,
-        name: widget.title,
+        _dir,
+        name: _title,
         vocalsMuted: _muted.contains(Stem.vocals),
       );
+      _loadPairInfo();
       _beatsProgress.addListener(_onBgTick);
       _chordsProgress.addListener(_onBgTick);
       _lyricsProgress.addListener(_onBgTick);
       _bg.onPause = _pause;
       _player!.setSplit(_split);
       if (_split) _keepScreenOn(true);
-      _player!.waveforms().then((w) {
-        final n = w.values.first.length;
-        // El clic y la guía aplanarían la onda: no cuentan.
-        final music = [
-          for (final e in w.entries)
-            if (!e.key.isCue) e.value,
-        ];
-        final mix = Float32List(n);
-        var top = 0.0;
-        for (var i = 0; i < n; i++) {
-          var m = 0.0;
-          for (final l in music) {
-            if (l[i] > m) m = l[i];
-          }
-          mix[i] = m;
-          if (m > top) top = m;
-        }
-        if (top > 0) {
-          for (var i = 0; i < n; i++) {
-            mix[i] /= top;
-          }
-        }
-        if (mounted) setState(() => _mixWave = mix);
-      }, onError: (_) {});
+      _loadWaveform(_player!, _loadGen);
       // 박자는 단일 MR·멀티트랙 모두에서 섹션 마커 스냅에 쓴다.
       final seedGrid = widget.initialGrid;
       final seedBook = widget.initialBook;
@@ -309,7 +311,7 @@ class _MixerScreenState extends State<MixerScreen> {
   BgNotification? _desiredBackground() {
     String pct(double v) => '${(v.clamp(0.0, 1.0) * 100).floor()} %';
     int percent(double v) => (v.clamp(0.0, 1.0) * 100).floor();
-    final title = widget.title;
+    final title = _title;
     if (_lyricsBusy) {
       final p = percent(_lyricsProgress.value);
       return BgNotification(
@@ -361,66 +363,117 @@ class _MixerScreenState extends State<MixerScreen> {
     unawaited(_bg.sync(_desiredBackground()));
   }
 
+  /// 짝 곡(AR ↔ MR) 정보를 다시 읽는다.
+  void _loadPairInfo() {
+    final root = File(_dir).parent.path;
+    final partner = SongPairStore.partnerOf(root, _dir);
+    _pairDir = partner;
+    _pairKind = partner == null
+        ? null
+        : TrackKindStore.load(
+            partner,
+            name: partner.split('/').last,
+            vocalsMuted: TrackKindStore.vocalsMutedInMix(partner),
+          );
+  }
+
+  /// 곡의 파형 봉우리(위치 막대). 세대 [gen]이 다르면(짝 전환 뒤) 버린다.
+  void _loadWaveform(StemPlayer p, int gen) {
+    p.waveforms().then((w) {
+      if (!mounted || gen != _loadGen) return;
+      final n = w.values.first.length;
+      // El clic y la guía aplanarían la onda: no cuentan.
+      final music = [
+        for (final e in w.entries)
+          if (!e.key.isCue) e.value,
+      ];
+      final mix = Float32List(n);
+      var top = 0.0;
+      for (var i = 0; i < n; i++) {
+        var m = 0.0;
+        for (final l in music) {
+          if (l[i] > m) m = l[i];
+        }
+        mix[i] = m;
+        if (m > top) top = m;
+      }
+      if (top > 0) {
+        for (var i = 0; i < n; i++) {
+          mix[i] /= top;
+        }
+      }
+      setState(() => _mixWave = mix);
+    }, onError: (_) {});
+  }
+
+  /// 짝 폴더에 공유 파일(섹션·가사)을 미러링한다. 짝이 없으면 아무 것도 안 한다.
+  void _mirrorShared(String file) {
+    final partner = _pairDir;
+    if (partner == null) return;
+    SongPairStore.mirrorSharedFile(_dir, partner, file);
+  }
+
   /// Acordes, letra y pulsos de una canción separada.
   void _analyze() {
+    final gen = _loadGen;
     // Solo si falta chords.json hay algo que calcular (y que anunciar).
-    _chordsBusy = !File('${widget.stemsDir}/chords.json').existsSync();
+    _chordsBusy = !File('$_dir/chords.json').existsSync();
     if (_chordsBusy) _syncBackground();
-    ChordChart.load(widget.stemsDir, progress: _chordsProgress).then(
+    ChordChart.load(_dir, progress: _chordsProgress).then(
       (c) {
+        if (!mounted || gen != _loadGen) return;
         _chordsBusy = false;
         _syncBackground();
-        if (mounted) {
-          setState(() {
-            _rawChords = c;
-            _chords = c.simplified(_chordLevel);
-            _barChords = null;
-          });
-        }
+        setState(() {
+          _rawChords = c;
+          _chords = c.simplified(_chordLevel);
+          _barChords = null;
+        });
       },
       onError: (Object e) {
+        if (!mounted || gen != _loadGen) return;
         _chordsBusy = false;
         _syncBackground();
-        if (mounted) {
-          setState(() => _chordsError = e is StateError ? e.message : '$e');
-        }
+        setState(() => _chordsError = e is StateError ? e.message : '$e');
       },
     );
-    Lyrics.cached(widget.stemsDir).then((l) {
-      if (mounted && l != null) _setLyrics(l);
+    Lyrics.cached(_dir).then((l) {
+      if (mounted && gen == _loadGen && l != null) _setLyrics(l);
     });
   }
 
   /// 곡의 박자 타임라인(beats.json). 없으면 엔진이 한 번 검출한다 — 스템 이름이 없는
   /// 단일 MR(track01.wav)·멀티트랙도 엔진이 MR 트랙을 합쳐 검출한다.
   void _loadBeats() {
-    _beatsBusy = !File('${widget.stemsDir}/beats.json').existsSync();
+    final gen = _loadGen;
+    _beatsBusy = !File('$_dir/beats.json').existsSync();
     if (_beatsBusy) _syncBackground();
     BeatGrid.load(
-      widget.stemsDir,
+      _dir,
       modelPath: '${widget.modelsDir}/$beatModelFile',
       threads: widget.threads,
       progress: _beatsProgress,
     ).then(
       (b) {
+        if (!mounted || gen != _loadGen) return;
         _beatsBusy = false;
         _syncBackground();
-        if (mounted) _useGrid(b);
+        _useGrid(b);
       },
       onError: (Object e) {
+        if (!mounted || gen != _loadGen) return;
         _beatsBusy = false;
         _syncBackground();
-        if (mounted) {
-          setState(() => _beatsError = e is StateError ? e.message : '$e');
-        }
+        setState(() => _beatsError = e is StateError ? e.message : '$e');
       },
     );
   }
 
   /// 저장해 둔 섹션 마커(sections.json).
   void _loadSections() {
-    SectionBook.load(widget.stemsDir).then((b) {
-      if (!mounted) return;
+    final gen = _loadGen;
+    SectionBook.load(_dir).then((b) {
+      if (!mounted || gen != _loadGen) return;
       // 박자가 먼저 준비돼 있으면 그 마디 시각에 맞춘다. 읽기 전 편집은 막혀 있으므로
       // 여기서 읽어 온 책이 곧 지금 상태다.
       setState(() {
@@ -449,6 +502,7 @@ class _MixerScreenState extends State<MixerScreen> {
     _chordsProgress.dispose();
     _lyricsProgress.removeListener(_onBgTick);
     _lyricsProgress.dispose();
+    _posNotifier.dispose();
     _saveMix();
     if (_split) _keepScreenOn(false);
     _padBridge = null; // 브리지는 재생자의 포인터를 쓴다: 닫기 전에 놓는다
@@ -494,6 +548,7 @@ class _MixerScreenState extends State<MixerScreen> {
     );
     _scheduleBoundary(snap, playing);
     // Solo se redibuja si algo cambió (en pausa no gasta batería).
+    if (pos != _pos) _posNotifier.value = pos;
     if (pos != _pos || playing != _playing || meters || pad != _pad) {
       final playChanged = playing != _playing;
       setState(() {
@@ -504,15 +559,22 @@ class _MixerScreenState extends State<MixerScreen> {
       // Si empieza o para la música cambia lo que debe mostrar la notificación.
       if (playChanged) _syncBackground();
     }
-    _stage.value = StageModeState(
-      title: widget.title,
-      snapshot: snap,
-      pad: pad,
-      locked: _lock.locked,
-      tempoPct: _tempoPct,
-      kind: _kind,
-    );
+    _stage.value = _stageState(snap, posSec: pos.inMicroseconds / 1e6);
   }
+
+  /// Stage Mode로 흘려보내는 지금 상태(가사·위치·짝 포함).
+  StageModeState _stageState(SectionSnapshot snap, {double posSec = 0}) =>
+      StageModeState(
+        title: _title,
+        snapshot: snap,
+        pad: _pad,
+        locked: _lock.locked,
+        tempoPct: _tempoPct,
+        kind: _kind,
+        lyrics: _lyrics,
+        posSec: posSec,
+        pairKind: _pairDir == null ? null : _pairKind,
+      );
 
   /// 큐에 위치를 알리고 돌려받은 일(예약 점프·루프 설정/해제)을 기존 엔진 API로 실행한다.
   /// 점프로 이동했으면 이동한 뒤의 위치를 돌려준다.
@@ -606,17 +668,14 @@ class _MixerScreenState extends State<MixerScreen> {
     final p = _player;
     if (p == null) return;
     final pos = p.position;
-    _stage.value = StageModeState(
-      title: widget.title,
-      snapshot: _queue.snapshot(
-        posSec: pos.inMicroseconds / 1e6,
+    final posSec = pos.inMicroseconds / 1e6;
+    _stage.value = _stageState(
+      _queue.snapshot(
+        posSec: posSec,
         playing: p.playing,
         durationSec: p.duration.inMicroseconds / 1e6,
       ),
-      pad: _pad,
-      locked: _lock.locked,
-      tempoPct: _tempoPct,
-      kind: _kind,
+      posSec: posSec,
     );
   }
 
@@ -632,6 +691,11 @@ class _MixerScreenState extends State<MixerScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(_lockedNoticeText)));
   }
+
+  /// 스낵바 한 줄(앞의 것을 치우고).
+  void _message(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
 
   bool _allow(ServiceAction a) {
     if (_lock.allows(a)) return true;
@@ -708,6 +772,7 @@ class _MixerScreenState extends State<MixerScreen> {
               onPadKeep: (v) => _setPad((s) => s.withKeepOnStop(v)),
               onLock: _lockService,
               onUnlock: _unlockService,
+              onSwitchPair: _pairDir == null ? null : _swapPair,
             ),
           ),
         )
@@ -719,7 +784,7 @@ class _MixerScreenState extends State<MixerScreen> {
   }
 
   void _restoreMix() {
-    final m = SongMix.load(widget.stemsDir, _player!.stems);
+    final m = SongMix.load(_dir, _player!.stems);
     _volume.addAll(m.volume);
     _left.addAll(m.left);
     _right.addAll(m.right);
@@ -742,7 +807,7 @@ class _MixerScreenState extends State<MixerScreen> {
       ..solo.addAll(_solo)
       ..tempoPct = _tempoPct
       ..pitch = _pitch
-      ..save(widget.stemsDir);
+      ..save(_dir);
   }
 
   _StemState _state(Stem s) {
@@ -1276,27 +1341,34 @@ class _MixerScreenState extends State<MixerScreen> {
 
   void _saveSections() {
     // 저장은 차례차례: 빠르게 두 번 찍어도 나중 상태가 먼저 쓰인 것을 덮지 않는다.
-    final dir = widget.stemsDir;
+    final dir = _dir;
+    final partner = _pairDir;
     final book = _sections.book;
-    _sectionSaving = _sectionSaving.then((_) => book.save(dir)).catchError((
-      Object e,
-    ) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: Text(
-                tr(
-                  'No se pudieron guardar las marcas de sección: $e',
-                  'Couldn\'t save the section marks: $e',
-                  '섹션 마커를 저장하지 못했어요: $e',
+    _sectionSaving = _sectionSaving
+        .then((_) async {
+          await book.save(dir);
+          // AR/MR 짝이 있으면 같은 섹션 마커를 짝 폴더에도 반영한다.
+          if (partner != null) {
+            SongPairStore.mirrorSharedFile(dir, partner, SectionBook.fileName);
+          }
+        })
+        .catchError((Object e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(
+                    tr(
+                      'No se pudieron guardar las marcas de sección: $e',
+                      'Couldn\'t save the section marks: $e',
+                      '섹션 마커를 저장하지 못했어요: $e',
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          );
-      }
-    });
+              );
+          }
+        });
   }
 
   /// «Marca el 1»: un toque en el primer pulso de un compás. Con 3 que cuadren se pone el
@@ -1342,7 +1414,7 @@ class _MixerScreenState extends State<MixerScreen> {
   }
 
   void _saveMarks(List<MeterMark> marks) {
-    BeatGrid.saveMarks(widget.stemsDir, marks).catchError((Object e) {
+    BeatGrid.saveMarks(_dir, marks).catchError((Object e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
@@ -1397,18 +1469,18 @@ class _MixerScreenState extends State<MixerScreen> {
   /// Stage Mode. La sugerencia del nombre solo marca la opción inicial.
   Future<void> _changeKind() async {
     final guess = guessTrackKind(
-      widget.title,
+      _title,
       vocalsMuted: _muted.contains(Stem.vocals),
     );
     final picked = await showTrackKindSheet(
       context,
-      name: widget.title,
+      name: _title,
       initial: _kind == TrackKind.ar ? TrackKind.ar : TrackKind.mr,
       guess: guess,
       confirmLabel: tr('Guardar', 'Save', '저장'),
     );
     if (picked == null || !mounted) return;
-    TrackKindStore.save(widget.stemsDir, picked);
+    TrackKindStore.save(_dir, picked);
     setState(() => _kind = picked);
     _syncStage();
     ScaffoldMessenger.of(context)
@@ -1424,6 +1496,211 @@ class _MixerScreenState extends State<MixerScreen> {
           ),
         ),
       );
+  }
+
+  /// AR/MR 짝 막대: 짝이 있을 때만 보이고, 버튼 한 번으로 짝 곡으로 전환한다.
+  Widget _pairBar() {
+    final cs = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+    final name = _pairDir!.split('/').last;
+    final pk = _pairKind;
+    final badge = pk == null || pk == TrackKind.unknown ? '?' : pk.badge;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Material(
+        key: const ValueKey('pair-card'),
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(Radii.lg),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+          child: Row(
+            children: [
+              Icon(Icons.link_rounded, size: 20, color: cs.primary),
+              const SizedBox(width: Spacing.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tr(
+                        'Versión emparejada AR ↔ MR',
+                        'Paired AR ↔ MR version',
+                        'AR ↔ MR 짝 연결됨',
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: t.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: t.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: Spacing.sm),
+              FilledButton.tonalIcon(
+                key: const ValueKey('pair-switch'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(
+                    Sizes.minTouchTarget,
+                    Sizes.minTouchTarget,
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: _swapPair,
+                icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                label: Text(
+                  tr('Cambiar a $badge', 'Switch to $badge', '$badge로 전환'),
+                  maxLines: 1,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 짝 곡(AR ↔ MR)으로 전환: 지금 곡을 멈추고 저장한 뒤, 짝의 플레이어를 열어
+  /// 섹션·가사를 이어 쓰고 위치를 유지한다(재생 중이었으면 이어서 재생).
+  /// 서비스 락 중에는 곡을 바꾸지 못한다.
+  Future<void> _swapPair() async {
+    final target = _pairDir;
+    final old = _player;
+    if (target == null || old == null) return;
+    if (!_allow(ServiceAction.exitSong)) return;
+    HapticFeedback.mediumImpact();
+    final pos = old.position;
+    final wasPlaying = old.playing;
+    _saveMix();
+    // 섹션·가사(공유 메타)를 지금 곡 기준으로 짝에 맞춘다.
+    SongPairStore.copySharedMeta(_dir, target, overwrite: true);
+    final oldDir = _dir;
+    final gen = ++_loadGen;
+    _boundary?.cancel();
+    _boundary = null;
+    _boundaryDelay = null;
+    _queue.reset();
+    _drainQueue();
+    old.pause();
+    _padBridge = null; // 브리지는 옛 플레이어 포인터를 쓴다: 닫기 전에 놓는다
+    unawaited(old.dispose());
+
+    StemPlayer? next;
+    String? failure;
+    try {
+      next = widget.playerFactory?.call(target) ?? StemPlayer.open(target);
+    } on StateError catch (e) {
+      failure = e.message;
+    } on Object catch (e) {
+      failure = '$e';
+    }
+    if (next == null) {
+      // 전환 실패: 원래 곡을 다시 연다.
+      try {
+        final back =
+            widget.playerFactory?.call(oldDir) ?? StemPlayer.open(oldDir);
+        _player = back;
+        _padBridge = back.pad..applyAll(_pad);
+        back.setSplit(_split);
+        if (wasPlaying) back.play();
+      } on Object catch (e) {
+        _player = null;
+        _error = '$failure · $e';
+      }
+      if (mounted) {
+        setState(() {});
+        _message(
+          tr(
+            'No se pudo cambiar a la versión emparejada: $failure',
+            'Couldn\'t switch to the paired version: $failure',
+            '짝 버전으로 전환하지 못했어요: $failure',
+          ),
+        );
+      }
+      return;
+    }
+    final p = next;
+    final name = target.split('/').last;
+    setState(() {
+      _dir = target;
+      _title = name;
+      _player = p;
+      _padBridge = p.pad..applyAll(_pad);
+      _volume.clear();
+      _muted.clear();
+      _solo.clear();
+      _left.clear();
+      _right.clear();
+      _meter.clear();
+      for (final s in p.stems) {
+        _volume[s] = 1;
+        _meter[s] = 0;
+        if (s.isCue) _right[s] = 0;
+      }
+      _restoreMix();
+      _kind = TrackKindStore.load(
+        _dir,
+        name: _title,
+        vocalsMuted: _muted.contains(Stem.vocals),
+      );
+      _loadPairInfo();
+      // 곡별로 다시 읽을 것들.
+      _rawChords = null;
+      _chords = null;
+      _chordsError = null;
+      _chordsBusy = false;
+      _barChords = null;
+      _shownRow = -2;
+      _beats = null;
+      _beatsError = null;
+      _beatsBusy = false;
+      _sections = SectionNotebook();
+      _lyrics = null;
+      _lyricsError = null;
+      _lineKeys = const [];
+      _shownLine = -2;
+      _placed = null;
+      _lyricsTagMode = false;
+      _lyricsUndo.clear();
+      _loopA = _loopB = null;
+      _dragFrac = null;
+      _mixWave = null;
+      _taps.clear();
+      _tapMsg = null;
+      _pos = Duration.zero;
+      _playing = false;
+    });
+    p.setSplit(_split);
+    if (_split) _keepScreenOn(true);
+    _loadWaveform(p, gen);
+    _loadBeats();
+    _loadSections();
+    if (!p.multitrack) _analyze();
+    // 위치 이어 가기(엔진 안전 우선: 곡 길이 안으로 자른다).
+    final dur = p.duration;
+    p.seek(pos > dur ? dur : (pos < Duration.zero ? Duration.zero : pos));
+    if (wasPlaying) {
+      final err = p.play();
+      if (err != null && mounted) _message(err);
+    }
+    _update();
+    if (mounted) {
+      _message(
+        tr(
+          'Versión cambiada: $_title',
+          'Switched to $_title',
+          '$_title(으)로 전환했어요',
+        ),
+      );
+    }
   }
 
   @override
@@ -1465,7 +1742,7 @@ class _MixerScreenState extends State<MixerScreen> {
                                   child: Semantics(
                                     header: true,
                                     child: Text(
-                                      widget.title,
+                                      _title,
                                       style: t.titleMedium?.copyWith(
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -1539,6 +1816,7 @@ class _MixerScreenState extends State<MixerScreen> {
                     ),
                   )
                 else ...[
+                  if (_pairDir != null) _pairBar(),
                   if (_visualOn && _beats != null && !p.multitrack)
                     _visualBeat(),
                   _Tabs(multitrack: p.multitrack),
@@ -2596,6 +2874,277 @@ class _MixerScreenState extends State<MixerScreen> {
     _placed = null;
   });
 
+  /// 사용자 가사를 바꾸고 저장한다(lyrics.json + lyrics.lrc, 짝이 있으면 미러링).
+  /// [recordUndo]면 지금 가사를 되돌리기 기록에 넣는다.
+  Future<void> _applyLyrics(Lyrics next, {bool recordUndo = true}) async {
+    if (recordUndo && _lyrics != null) {
+      _lyricsUndo.add(_lyrics!);
+      if (_lyricsUndo.length > 20) _lyricsUndo.removeAt(0);
+    }
+    _setLyrics(next);
+    _syncStage();
+    final partner = _pairDir;
+    final dir = _dir;
+    try {
+      Lyrics.saveUser(dir, next);
+      if (partner != null) {
+        SongPairStore.mirrorSharedFile(dir, partner, 'lyrics.json');
+        SongPairStore.mirrorSharedFile(dir, partner, Lyrics.lrcFile);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                tr(
+                  'No se pudo guardar la letra: $e',
+                  'Couldn\'t save the lyrics: $e',
+                  '가사를 저장하지 못했어요: $e',
+                ),
+              ),
+            ),
+          );
+      }
+    }
+  }
+
+  void _undoLyrics() {
+    if (_lyricsUndo.isEmpty) return;
+    final prev = _lyricsUndo.removeLast();
+    HapticFeedback.selectionClick();
+    unawaited(_applyLyrics(prev, recordUndo: false));
+  }
+
+  /// 선택기로 .txt / .lrc 파일을 골라 내용을 읽는다(취소하면 null).
+  Future<({String name, String text})?> _pickLyricsFile() async {
+    try {
+      final picked = await _platform.invokeMapMethod<String, Object?>(
+        'pickLyrics',
+      );
+      if (picked == null) return null;
+      return (
+        name: picked['name'] as String? ?? '',
+        text: picked['text'] as String? ?? '',
+      );
+    } on PlatformException catch (e) {
+      if (mounted) {
+        _message(
+          e.message ??
+              tr(
+                'No se pudo abrir el archivo',
+                'Couldn\'t open the file',
+                '파일을 열지 못했어요',
+              ),
+        );
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        _message(
+          tr(
+            'No se pudo abrir el archivo: $e',
+            'Couldn\'t open the file: $e',
+            '파일을 열지 못했어요: $e',
+          ),
+        );
+      }
+    }
+    return null;
+  }
+
+  /// .txt / .lrc 파일을 불러와 가사로 바로 붙인다.
+  Future<void> _importLyricsFile() async {
+    final picked = await _pickLyricsFile();
+    if (picked == null || !mounted) return;
+    if (picked.text.trim().isEmpty) {
+      _message(tr('El archivo está vacío', 'The file is empty', '파일이 비어 있어요'));
+      return;
+    }
+    final parsed = Lyrics.parseAny(picked.text, length: _lyrics?.length ?? 0);
+    if (parsed.lines.isEmpty) {
+      _message(
+        tr(
+          'No se encontró letra en el archivo',
+          'No lyrics found in the file',
+          '파일에서 가사를 찾지 못했어요',
+        ),
+      );
+      return;
+    }
+    await _applyLyrics(parsed);
+    if (mounted) {
+      _message(
+        tr(
+          'Letra cargada · ${parsed.lines.length} líneas (${picked.name})',
+          'Lyrics loaded · ${parsed.lines.length} lines (${picked.name})',
+          '가사를 불러왔어요 · ${parsed.lines.length}줄 (${picked.name})',
+        ),
+      );
+    }
+  }
+
+  /// 빈 가사 화면에서 «가사 붙여넣기»: 편집기로 사용자 가사를 새로 받는다.
+  Future<void> _newLyricsText() async {
+    final text = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => _LyricsEditor(
+          initial: '',
+          onImport: () async => (await _pickLyricsFile())?.text,
+        ),
+      ),
+    );
+    if (text == null || !mounted) return;
+    await _submitLyricsText(text);
+  }
+
+  /// 편집기에서 받은 글을 가사로 저장한다. Whisper 가사가 있으면(헤더·.lrc가 아닌 한)
+  /// 예전처럼 소리 나는 대로 박자를 맞춘다.
+  Future<void> _submitLyricsText(String text, {Lyrics? original}) async {
+    final base = original ?? _lyrics;
+    final parsed = Lyrics.parseAny(text, length: base?.length ?? 0);
+    if (parsed.lines.isEmpty) {
+      _message(
+        tr(
+          'No hay ninguna línea de letra',
+          'No lyric lines found',
+          '가사 줄이 없어요',
+        ),
+      );
+      return;
+    }
+    final keepHeard =
+        base != null &&
+        !base.isUserLyrics &&
+        base.lines.isNotEmpty &&
+        parsed.source != Lyrics.sourceLrc &&
+        !parsed.hasSectionTags;
+    try {
+      if (keepHeard) {
+        await Lyrics.saveManual(_dir, text);
+        final edited = await Lyrics.cached(_dir);
+        if (edited != null && mounted) {
+          _setLyrics(edited);
+          _mirrorShared('lyrics.json');
+          _syncStage();
+        }
+        return;
+      }
+      await _applyLyrics(parsed);
+    } catch (e) {
+      if (mounted) {
+        _message(
+          tr('No se pudo guardar: $e', 'Couldn\'t save: $e', '저장하지 못했어요: $e'),
+        );
+      }
+    }
+  }
+
+  /// 수동 싱크 편집기를 연다(사용자 가사 줄에 재생 위치를 하나씩 찍는다).
+  Future<void> _openSyncEditor() async {
+    final l = _lyrics;
+    if (l == null || l.isEmpty || !l.isUserLyrics) return;
+    HapticFeedback.selectionClick();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => LyricsSyncEditor(
+          lyrics: l,
+          position: _posNotifier,
+          onChanged: (next) => _applyLyrics(next, recordUndo: false),
+          onPlayPause: _togglePlay,
+          onSeek: (sec) {
+            final p = _player;
+            if (p == null) return;
+            if (!_allow(ServiceAction.manualSeek)) return;
+            p.seek(_secToDuration(sec, p.duration));
+            _update();
+          },
+          onAddSectionMarker: _addSectionMarkerFromLyric,
+        ),
+      ),
+    );
+    if (mounted) {
+      _update();
+      _syncStage();
+    }
+  }
+
+  /// 가사 줄의 섹션 태그를 «섹션 마커»로 곡의 sections.json에 바로 찍는다.
+  void _addSectionMarkerFromLyric(SectionType type, double sec) {
+    if (!mounted) return;
+    if (!_allow(ServiceAction.addMarker)) return;
+    final res = _sections.add(type, sec, grid: _beats);
+    if (res == null) return;
+    HapticFeedback.mediumImpact();
+    if (res.added) {
+      setState(() => _queue.setBook(_sections.book, grid: _beats));
+      _saveSections();
+      _syncStage();
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            res.added
+                ? tr(
+                    'Marcado como sección de la canción',
+                    'Added as a section mark',
+                    '섹션 마커로 찍었어요',
+                  )
+                : tr(
+                    'Ya hay una marca en ese lugar',
+                    'There is already a mark there',
+                    '그 자리에 이미 마커가 있어요',
+                  ),
+          ),
+        ),
+      );
+  }
+
+  /// 가사 한 줄의 섹션 태그(인·절·프리·후렴·브릿지·아웃)를 고른다.
+  Future<void> _pickLineTag(int index) async {
+    final l = _lyrics;
+    if (l == null || index < 0 || index >= l.lines.length) return;
+    final res = await showLyricSectionSheet(
+      context,
+      current: l.lines[index].section,
+    );
+    if (res == null || !mounted) return;
+    await _applyLyrics(l.withLineSection(index, res.type));
+  }
+
+  /// «구간 자동 추천»: 반복되는 문단을 후렴(싸비)으로 추천하고 미리 보여 준다.
+  /// 사용자가 «적용»을 눌러야만 태그가 붙는다(자동 덮어쓰기 없음).
+  Future<void> _suggestLyricsSections() async {
+    final l = _lyrics;
+    if (l == null || l.isEmpty) return;
+    final blocks = l.suggestSectionBlocks();
+    if (blocks.isEmpty) return;
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+      ),
+      builder: (_) => LyricSectionSuggestionSheet(lyrics: l, blocks: blocks),
+    );
+    if (ok != true || !mounted) return;
+    await _applyLyrics(l.withSections(l.suggestSections(), clearOthers: true));
+    if (mounted) {
+      _message(
+        tr(
+          'Secciones marcadas como se recomendó · puedes deshacer',
+          'Sections tagged as suggested · you can undo',
+          '추천대로 구간 태그를 붙였어요 · 되돌리기로 취소할 수 있어요',
+        ),
+      );
+    }
+  }
+
   Future<void> _transcribe() async {
     setState(() {
       _lyricsBusy = true;
@@ -2606,7 +3155,7 @@ class _MixerScreenState extends State<MixerScreen> {
     _syncBackground();
     try {
       final l = await Lyrics.transcribe(
-        widget.stemsDir,
+        _dir,
         modelPath: '${widget.modelsDir}/$lyricsModelFile',
         threads: widget.threads,
         // Puede acabar después de salir de la pantalla: el notificador ya estaría liberado.
@@ -2614,7 +3163,12 @@ class _MixerScreenState extends State<MixerScreen> {
           if (mounted) _lyricsProgress.value = v;
         },
       );
-      if (mounted) _setLyrics(l);
+      if (mounted) {
+        _lyricsUndo.clear();
+        _lyricsTagMode = false;
+        _setLyrics(l);
+        _syncStage();
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _lyricsError = e is StateError ? e.message : '$e');
@@ -2645,12 +3199,37 @@ class _MixerScreenState extends State<MixerScreen> {
     );
   }
 
+  /// «가사 붙이기» 버튼 묶음: 붙여넣기 · .txt/.lrc 불러오기 (+ Whisper).
+  List<Widget> _lyricsSourceButtons() => [
+    FilledButton.icon(
+      key: const ValueKey('lyrics-paste'),
+      style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+      onPressed: _newLyricsText,
+      icon: const Icon(Icons.content_paste_rounded),
+      label: Text(tr('Pegar la letra', 'Paste lyrics', '가사 붙여넣기')),
+    ),
+    const SizedBox(height: 8),
+    OutlinedButton.icon(
+      key: const ValueKey('lyrics-import'),
+      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+      onPressed: _importLyricsFile,
+      icon: const Icon(Icons.file_open_outlined),
+      label: Text(
+        tr(
+          'Traer archivo (.txt · .lrc)',
+          'Load a file (.txt · .lrc)',
+          '파일 불러오기 (.txt · .lrc)',
+        ),
+      ),
+    ),
+  ];
+
   Widget _lyricsStart() {
     final t = Theme.of(context).textTheme;
     final err = _lyricsError;
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 36),
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 8),
         child: Column(
           children: [
             Icon(
@@ -2658,10 +3237,10 @@ class _MixerScreenState extends State<MixerScreen> {
               size: 40,
               color: err == null ? Palette.muted : Palette.danger,
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             Text(
               err == null
-                  ? tr('Letra con acordes', 'Lyrics with chords', '코드 붙은 가사')
+                  ? tr('Letra de la canción', 'Song lyrics', '가사를 붙여 보세요')
                   : tr(
                       'No se pudo sacar la letra',
                       'Couldn\'t get the lyrics',
@@ -2670,25 +3249,32 @@ class _MixerScreenState extends State<MixerScreen> {
               style: t.titleMedium,
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
               err ??
                   tr(
-                    'Con cada acorde sobre su palabra. Tarda un minuto y se hace '
-                        'una sola vez.',
-                    'Each chord above its word. Takes about a minute and is done only once.',
-                    '단어 위에 코드를 하나씩 올려요. 1분쯤 걸리고 한 번만 계산해요.',
+                    'Pega la letra o trae un archivo .txt / .lrc. Luego puedes marcar '
+                        'la hora de cada línea mientras suena.',
+                    'Paste the lyrics or bring a .txt / .lrc file. Then you can mark each line’s time while it plays.',
+                    '가사를 붙여넣거나 .txt · .lrc 파일을 불러오면 가사가 붙어요. 재생하며 줄마다 시간도 찍을 수 있어요.',
                   ),
               textAlign: TextAlign.center,
               style: t.bodyMedium?.copyWith(color: Palette.muted),
             ),
-            const SizedBox(height: 20),
-            FilledButton.icon(
+            const SizedBox(height: 16),
+            ..._lyricsSourceButtons(),
+            const SizedBox(height: 4),
+            TextButton.icon(
+              key: const ValueKey('lyrics-whisper'),
               onPressed: _transcribe,
-              icon: const Icon(Icons.graphic_eq_rounded),
+              icon: const Icon(Icons.graphic_eq_rounded, size: 18),
               label: Text(
                 err == null
-                    ? tr('Sacar la letra', 'Get lyrics', '가사 추출')
+                    ? tr(
+                        'Sacarla de la voz (IA)',
+                        'Get it from the vocals (AI)',
+                        'AI로 가사 뽑기 (Whisper)',
+                      )
                     : tr('Reintentar', 'Retry', '다시 시도'),
               ),
             ),
@@ -2739,66 +3325,73 @@ class _MixerScreenState extends State<MixerScreen> {
     );
   }
 
-  Widget _lyricsEmpty() => Column(
-    children: [
-      Expanded(
-        child: _tabMessage(
-          Icons.voice_over_off_outlined,
-          tr('No se oye letra', 'No lyrics heard', '가사가 들리지 않아요'),
-          tr(
-            'La pista de voz está casi vacía: puede que la canción sea instrumental.',
-            'The vocal stem is almost empty: the song may be instrumental.',
-            '보컬 트랙이 거의 비어 있어요. 연주곡일 수 있어요.',
+  /// Whisper no oyó voz. Igual se puede pegar o traer la letra a mano.
+  Widget _lyricsEmpty() => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 8),
+      child: Column(
+        children: [
+          Icon(Icons.voice_over_off_outlined, size: 40, color: Palette.muted),
+          const SizedBox(height: 12),
+          Text(
+            tr('No se oye letra', 'No lyrics heard', '가사가 들리지 않아요'),
+            style: Theme.of(context).textTheme.titleMedium,
+            textAlign: TextAlign.center,
           ),
-        ),
+          const SizedBox(height: 6),
+          Text(
+            tr(
+              'La pista de voz está casi vacía: puede que la canción sea instrumental. '
+                  'También puedes pegar la letra o traerla de un archivo.',
+              'The vocal stem is almost empty: the song may be instrumental. You can also paste the lyrics or bring a file.',
+              '보컬 트랙이 거의 비어 있어요. 연주곡일 수 있어요. 가사를 직접 붙여넣거나 파일로 불러와도 돼요.',
+            ),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(color: Palette.muted),
+          ),
+          const SizedBox(height: 16),
+          ..._lyricsSourceButtons(),
+          const SizedBox(height: 4),
+          TextButton(
+            onPressed: _transcribe,
+            child: Text(tr('Volver a intentarlo', 'Try again', '다시 해 보기')),
+          ),
+        ],
       ),
-      TextButton(
-        onPressed: _transcribe,
-        child: Text(tr('Volver a intentarlo', 'Try again', '다시 해 보기')),
-      ),
-      const SizedBox(height: 8),
-    ],
+    ),
   );
 
-  /// Editor de la letra: el texto actual, un verso por línea. Al guardar se alinea con lo
-  /// oído para que cada palabra siga sonando a su tiempo.
+  /// Editor de la letra: el texto actual, un verso por línea. Al guardar, si la letra
+  /// vino de la voz, se alinea con lo oído para que cada palabra siga a su tiempo.
   Future<void> _editLyrics(Lyrics l) async {
     final text = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) =>
-            _LyricsEditor(initial: l.lines.map((x) => x.text).join('\n')),
+        builder: (_) => _LyricsEditor(
+          initial: l.lines.map((x) => x.text).join('\n'),
+          onImport: () async => (await _pickLyricsFile())?.text,
+        ),
       ),
     );
     if (text == null || !mounted) return;
-    try {
-      final edited = await Lyrics.saveManual(widget.stemsDir, text);
-      if (mounted) _setLyrics(edited);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              tr(
-                'No se pudo guardar: $e',
-                'Couldn\'t save: $e',
-                '저장하지 못했어요: $e',
-              ),
-            ),
-          ),
-        );
-      }
-    }
+    await _submitLyricsText(text, original: l);
   }
 
   Future<void> _restoreLyrics() async {
-    final l = await Lyrics.restoreHeard(widget.stemsDir);
-    if (l != null && mounted) _setLyrics(l);
+    final l = await Lyrics.restoreHeard(_dir);
+    if (l != null && mounted) {
+      _lyricsUndo.clear();
+      _lyricsTagMode = false;
+      _setLyrics(l);
+      _syncStage();
+    }
   }
 
   List<List<PlacedChord>>? _chordsOnLyrics(Lyrics l) {
     final chart = _chords;
     if (chart == null || chart.isEmpty) return null;
+    if (!l.hasTiming) return null;
     final c = _placed;
     if (c != null && identical(c.$1, l) && identical(c.$2, chart)) return c.$3;
     final placed = l.placeChords(chart);
@@ -2808,80 +3401,182 @@ class _MixerScreenState extends State<MixerScreen> {
 
   Widget _lyricsView(Lyrics l) {
     final t = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
     final sec = _pos.inMicroseconds / 1e6;
-    final now = l.lineAt(sec);
+    final timed = l.hasTiming;
+    final now = timed ? l.lineAt(sec) : -1;
     final placed = _chordsOnLyrics(l);
-    _followLine(now);
+    if (now >= 0) _followLine(now);
     final wordStyle = t.titleMedium?.copyWith(height: 1.25);
     final chordStyle = t.labelLarge?.copyWith(
       color: Palette.chord,
       fontWeight: FontWeight.w700,
     );
-    final edit = TextButton.icon(
-      onPressed: () => _editLyrics(l),
-      icon: const Icon(Icons.edit_note_rounded),
-      label: Text(
-        tr(
-          'Corregir o pegar la letra',
-          'Edit or paste lyrics',
-          '가사 고치기 또는 붙여넣기',
-        ),
+    Widget action(
+      Key key,
+      IconData icon,
+      String label,
+      VoidCallback onPressed,
+    ) => OutlinedButton.icon(
+      key: key,
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(Sizes.minTouchTarget, Sizes.minTouchTarget),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
       ),
+      onPressed: onPressed,
+      icon: Icon(icon, size: 18),
+      label: Text(label),
     );
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          edit,
-          const SizedBox(height: 4),
+          Wrap(
+            spacing: Spacing.sm,
+            runSpacing: Spacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              action(
+                const ValueKey('lyrics-edit'),
+                Icons.edit_note_rounded,
+                tr('Editar · pegar', 'Edit · paste', '가사 고치기·붙여넣기'),
+                () => _editLyrics(l),
+              ),
+              action(
+                const ValueKey('lyrics-import-file'),
+                Icons.file_open_outlined,
+                tr('Archivo', 'File', '파일 불러오기'),
+                _importLyricsFile,
+              ),
+              if (l.isUserLyrics)
+                action(
+                  const ValueKey('lyrics-sync'),
+                  Icons.touch_app_outlined,
+                  tr('Sincronizar', 'Manual sync', '수동 싱크'),
+                  _openSyncEditor,
+                ),
+              action(
+                const ValueKey('lyrics-suggest'),
+                Icons.auto_awesome_outlined,
+                tr('Sugerir secciones', 'Suggest sections', '구간 자동 추천'),
+                _suggestLyricsSections,
+              ),
+              ChoiceChip(
+                key: const ValueKey('lyrics-tag-mode'),
+                label: Text(tr('Etiquetas', 'Section tags', '섹션 태그')),
+                selected: _lyricsTagMode,
+                onSelected: (v) => setState(() => _lyricsTagMode = v),
+              ),
+              IconButton(
+                key: const ValueKey('lyrics-undo'),
+                tooltip: tr('Deshacer', 'Undo', '되돌리기'),
+                onPressed: _lyricsUndo.isEmpty ? null : _undoLyrics,
+                icon: const Icon(Icons.undo_rounded),
+              ),
+            ],
+          ),
+          if (_lyricsTagMode)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 6),
+              child: Text(
+                tr(
+                  'Toca una línea para poner o quitar su etiqueta (인·절·프리·후렴·브릿지·아웃).',
+                  'Tap a line to set or remove its tag (Intro·Verse·Pre·Chorus·Bridge·Outro).',
+                  '줄을 누르면 섹션 태그(인·절·프리·후렴·브릿지·아웃)를 붙이거나 바꿀 수 있어요.',
+                ),
+                key: const ValueKey('lyrics-tag-hint'),
+                style: t.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            )
+          else
+            const SizedBox(height: 6),
           for (final (i, line) in l.lines.indexed)
             _lyricLine(
               key: _lineKeys[i],
+              index: i,
               line: line,
               chords: placed?[i] ?? const [],
-              state: i < now ? -1 : (i == now ? 0 : 1),
+              state: !timed ? 1 : (i < now ? -1 : (i == now ? 0 : 1)),
               sec: sec,
               wordStyle: wordStyle,
               chordStyle: chordStyle,
+              tagMode: _lyricsTagMode,
+              onTap: _lyricsTagMode ? () => _pickLineTag(i) : null,
             ),
           const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: Text(
-              l.manual
-                  ? tr(
-                      'Corregida a mano; los tiempos salen de la voz.',
-                      'Edited by hand; timings come from the vocals.',
-                      '직접 고친 가사예요. 박자는 보컬에서 뽑아요.',
-                    )
-                  : tr(
-                      'Sacada de la voz: puede tener errores.',
-                      'Taken from the vocals: may contain mistakes.',
-                      '보컬에서 뽑은 가사예요. 틀린 부분이 있을 수 있어요.',
-                    ),
+              l.isUserLyrics
+                  ? (timed
+                        ? tr(
+                            'Horas marcadas a mano o traídas de un .lrc.',
+                            'Times set by hand or brought from a .lrc.',
+                            '직접 찍었거나 .lrc에서 가져온 시간이에요.',
+                          )
+                        : tr(
+                            'Letra sin horas. Con «Sincronizar» marcas cada línea mientras suena.',
+                            'Lyrics without times. With “Manual sync” you mark each line while it plays.',
+                            '시간이 없는 가사예요. 「수동 싱크」로 재생하며 줄마다 시간을 찍어 보세요.',
+                          ))
+                  : (l.manual
+                        ? tr(
+                            'Corregida a mano; los tiempos salen de la voz.',
+                            'Edited by hand; timings come from the vocals.',
+                            '직접 고친 가사예요. 박자는 보컬에서 뽑아요.',
+                          )
+                        : tr(
+                            'Sacada de la voz: puede tener errores.',
+                            'Taken from the vocals: may contain mistakes.',
+                            '보컬에서 뽑은 가사예요. 틀린 부분이 있을 수 있어요.',
+                          )),
+              key: const ValueKey('lyrics-note'),
               style: t.bodySmall?.copyWith(color: Palette.muted),
             ),
           ),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 8,
-            children: [
-              edit,
-              if (l.manual)
-                TextButton(
-                  onPressed: _restoreLyrics,
-                  child: Text(
-                    tr(
-                      'Volver a la de la voz',
-                      'Restore the vocal version',
-                      '보컬 추출본으로 되돌리기',
-                    ),
-                  ),
+          if (l.manual && !l.isUserLyrics) ...[
+            const SizedBox(height: 4),
+            TextButton(
+              onPressed: _restoreLyrics,
+              child: Text(
+                tr(
+                  'Volver a la de la voz',
+                  'Restore the vocal version',
+                  '보컬 추출본으로 되돌리기',
                 ),
-            ],
-          ),
+              ),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+
+  /// 가사 한 줄의 섹션 태그 칩. 편집 모드에서는 태그가 없어도 «+ 태그»가 보인다.
+  Widget _lineTagChip(int index, SectionType? section, bool tagMode) {
+    final cs = Theme.of(context).colorScheme;
+    final label = section == null
+        ? tr('+ Etiqueta', '+ Tag', '+ 태그')
+        : section.label;
+    return Container(
+      key: ValueKey('lyric-tag-$index'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: section != null ? cs.primaryContainer : cs.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(Radii.full),
+        border: tagMode && section == null
+            ? Border.all(color: cs.outlineVariant)
+            : null,
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        style: TextStyle(
+          color: section != null ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+          fontSize: 12,
+          fontWeight: FontWeight.w800,
+        ),
       ),
     );
   }
@@ -2890,12 +3585,15 @@ class _MixerScreenState extends State<MixerScreen> {
   /// [state]: -1 ya cantada, 0 la que suena, 1 por venir.
   Widget _lyricLine({
     required Key key,
+    required int index,
     required LyricLine line,
     required List<PlacedChord> chords,
     required int state,
     required double sec,
     required TextStyle? wordStyle,
     required TextStyle? chordStyle,
+    required bool tagMode,
+    VoidCallback? onTap,
   }) {
     final byWord = {for (final c in chords) c.word: c.chord};
     Color colorOf(LyricWord w) => switch (state) {
@@ -2904,20 +3602,49 @@ class _MixerScreenState extends State<MixerScreen> {
       _ => Palette.muted,
     };
     final names = [for (final c in chords) _chordName(c.chord)].join(', ');
+    final words = Wrap(
+      spacing: 6,
+      runSpacing: 2,
+      children: [
+        for (final (i, w) in line.words.indexed)
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (chords.isNotEmpty)
+                Text(
+                  byWord[i] == null ? ' ' : _chordName(byWord[i]!),
+                  style: chordStyle,
+                ),
+              Text(
+                w.text,
+                style: wordStyle?.copyWith(
+                  color: colorOf(w),
+                  fontWeight: state == 0 ? FontWeight.w600 : null,
+                ),
+              ),
+            ],
+          ),
+      ],
+    );
     return Semantics(
       key: key,
       button: true,
       label:
           '${line.text}${names.isEmpty ? '' : tr('. Acordes: $names', '. Chords: $names', '. 코드: $names')}',
-      onTapHint: tr('ir a esta línea', 'go to this line', '이 가사로 이동'),
+      onTapHint: tagMode
+          ? tr('poner etiqueta', 'set tag', '섹션 태그 붙이기')
+          : tr('ir a esta línea', 'go to this line', '이 가사로 이동'),
       excludeSemantics: true,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => _player?.seek(
-          Duration(
-            milliseconds: (math.max(0, line.start - 0.3) * 1000).round(),
-          ),
-        ),
+        onTap:
+            onTap ??
+            () => _player?.seek(
+              Duration(
+                milliseconds: (math.max(0, line.start - 0.3) * 1000).round(),
+              ),
+            ),
         child: Container(
           width: double.infinity,
           margin: const EdgeInsets.only(bottom: 6),
@@ -2926,31 +3653,18 @@ class _MixerScreenState extends State<MixerScreen> {
             color: state == 0 ? Palette.raised : null,
             borderRadius: BorderRadius.circular(10),
           ),
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 2,
-            children: [
-              for (final (i, w) in line.words.indexed)
-                Column(
-                  mainAxisSize: MainAxisSize.min,
+          child: line.section != null || tagMode
+              ? Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (chords.isNotEmpty)
-                      Text(
-                        byWord[i] == null ? ' ' : _chordName(byWord[i]!),
-                        style: chordStyle,
-                      ),
-                    Text(
-                      w.text,
-                      style: wordStyle?.copyWith(
-                        color: colorOf(w),
-                        fontWeight: state == 0 ? FontWeight.w600 : null,
-                      ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: _lineTagChip(index, line.section, tagMode),
                     ),
+                    words,
                   ],
-                ),
-            ],
-          ),
+                )
+              : words,
         ),
       ),
     );
@@ -3316,8 +4030,8 @@ class _MixerScreenState extends State<MixerScreen> {
     Navigator.pop(context); // cierra la hoja
     final message = mix
         ? await Export.mix(
-            title: widget.title,
-            stemsDir: widget.stemsDir,
+            title: _title,
+            stemsDir: _dir,
             filesDir: Directory(widget.modelsDir).parent.path,
             // En el orden del motor, no en el de pantalla.
             gains: [for (final s in p.stems) _audible(s) ? _volume[s]! : 0.0],
@@ -3325,11 +4039,7 @@ class _MixerScreenState extends State<MixerScreen> {
             pitch: _pitch.toDouble(),
             frames: p.length,
           )
-        : await Export.stems(
-            title: widget.title,
-            stemsDir: widget.stemsDir,
-            stems: p.stems,
-          );
+        : await Export.stems(title: _title, stemsDir: _dir, stems: p.stems);
     if (message == null || !messenger.mounted) return;
     messenger.showSnackBar(SnackBar(content: Text(message)));
   }
@@ -4634,8 +5344,11 @@ class _BeatDots extends StatelessWidget {
 
 /// Pantalla para pegar o corregir la letra.
 class _LyricsEditor extends StatefulWidget {
-  const _LyricsEditor({required this.initial});
+  const _LyricsEditor({required this.initial, this.onImport});
   final String initial;
+
+  /// .txt / .lrc 불러오기: 고른 파일의 내용을 돌려준다(취소하면 null).
+  final Future<String?> Function()? onImport;
 
   @override
   State<_LyricsEditor> createState() => _LyricsEditorState();
@@ -4643,6 +5356,7 @@ class _LyricsEditor extends StatefulWidget {
 
 class _LyricsEditorState extends State<_LyricsEditor> {
   late final _ctrl = TextEditingController(text: widget.initial);
+  bool _importing = false;
 
   @override
   void dispose() {
@@ -4652,12 +5366,28 @@ class _LyricsEditorState extends State<_LyricsEditor> {
 
   bool get _empty => _ctrl.text.trim().isEmpty;
 
+  Future<void> _importFile() async {
+    final onImport = widget.onImport;
+    if (onImport == null || _importing) return;
+    setState(() => _importing = true);
+    try {
+      final text = await onImport();
+      if (text != null && text.trim().isNotEmpty && mounted) {
+        _ctrl.text = text;
+      }
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(
-        title: Text(tr('Corregir la letra', 'Edit lyrics', '가사 고치기')),
+        title: Text(
+          tr('Pegar o editar la letra', 'Paste or edit lyrics', '가사 붙여넣기·편집'),
+        ),
         actions: [
           TextButton(
             onPressed: () => setState(_ctrl.clear),
@@ -4685,13 +5415,33 @@ class _LyricsEditorState extends State<_LyricsEditor> {
             children: [
               Text(
                 tr(
-                  'Un verso por línea. Puedes pegar la letra entera: los tiempos '
-                      'se ajustan solos a lo que se oye.',
-                  'One line per verse. You can paste the whole lyrics: timings adjust to what is heard.',
-                  '한 줄에 한 소절씩. 가사 전체를 붙여넣어도 들리는 대로 박자가 맞춰져요.',
+                  'Una línea por verso. Puedes pegar la letra entera o un .lrc. '
+                      'Las cabeceras como [Coro] o [후렴] se vuelven etiqueta de sección.',
+                  'One line per verse. You can paste the whole lyrics or a .lrc. '
+                      'Headers like [Chorus] become section tags.',
+                  '한 줄에 한 소절씩. 가사 전체나 .lrc를 붙여넣어도 돼요. '
+                      '[후렴] · [절] · [브릿지] 같은 머리말은 섹션 태그로 바뀌어요.',
                 ),
                 style: t.bodyMedium?.copyWith(color: Palette.muted),
               ),
+              if (widget.onImport != null) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  key: const ValueKey('lyrics-editor-import'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: _importing ? null : _importFile,
+                  icon: const Icon(Icons.file_open_outlined, size: 18),
+                  label: Text(
+                    tr(
+                      'Cargar de un archivo (.txt · .lrc)',
+                      'Load from a file (.txt · .lrc)',
+                      '파일에서 불러오기 (.txt · .lrc)',
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               Expanded(
                 child: TextField(

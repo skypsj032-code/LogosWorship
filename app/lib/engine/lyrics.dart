@@ -13,6 +13,7 @@ import 'package:ffi/ffi.dart';
 
 import 'chords.dart';
 import 'openstems_ffi.dart';
+import 'section_markers.dart' show SectionType;
 
 /// Archivo del modelo de voz en `filesDir/models/` (Whisper small, cuantizado q5_1).
 const lyricsModelFile = 'ggml-small-q5_1.bin';
@@ -25,12 +26,63 @@ class LyricWord {
 }
 
 /// Una línea para mostrar: sus palabras y cuándo empieza y acaba.
+///
+/// En las letras escritas o importadas por el usuario ([Lyrics.isUserLyrics])
+/// cada línea es un solo verso: [at] es su hora (null si aún no está sincronizada),
+/// [section] su etiqueta de sección opcional (절·후렴·브릿지…) y [para] el párrafo
+/// al que pertenece (0, 1, 2…; las líneas en blanco separan párrafos).
 class LyricLine {
-  const LyricLine(this.words, this.end);
+  const LyricLine(this.words, this.end, {this.section, this.at, this.para = 0});
   final List<LyricWord> words;
   final double end;
-  double get start => words.first.time;
+
+  /// Etiqueta de sección de esta línea (opcional, también en archivos antiguos).
+  final SectionType? section;
+
+  /// Hora de la línea puesta a mano o sacada de un .lrc (null si no tiene).
+  final double? at;
+
+  /// Párrafo al que pertenece dentro de la letra (las líneas en blanco lo cambian).
+  final int para;
+
+  double get start => at ?? words.first.time;
   String get text => words.map((w) => w.text).join(' ');
+
+  /// ¿Tiene una hora de línea puesta por el usuario o por un .lrc?
+  bool get timed => at != null;
+
+  LyricLine withSection(SectionType? type) =>
+      LyricLine(words, end, section: type, at: at, para: para);
+
+  /// Copia con otra hora de línea (null la quita). El verso queda como una sola pieza.
+  LyricLine withAt(double? time) => LyricLine(
+    [LyricWord(time ?? 0, text)],
+    end,
+    section: section,
+    at: time,
+    para: para,
+  );
+
+  LyricLine withEnd(double value) =>
+      LyricLine(words, value, section: section, at: at, para: para);
+}
+
+/// Un párrafo de la letra y la sección que la app propone para él.
+class SectionBlockSuggestion {
+  const SectionBlockSuggestion({
+    required this.lines,
+    required this.type,
+    required this.repeated,
+  });
+
+  /// Índices de las líneas del párrafo.
+  final List<int> lines;
+
+  /// Sección propuesta.
+  final SectionType type;
+
+  /// ¿El mismo párrafo (mismo texto) sale más de una vez?
+  final bool repeated;
 }
 
 /// Un acorde colocado sobre una palabra de una línea.
@@ -55,7 +107,17 @@ class Lyrics {
     this.language = '',
     this.length = 0,
     this.manual = false,
+    this.source = sourceHeard,
   });
+
+  /// La letra salió de la voz (Whisper): los tiempos están palabra a palabra.
+  static const sourceHeard = 'heard';
+
+  /// La pegó o escribió el usuario: los tiempos son por línea ([LyricLine.at]).
+  static const sourceText = 'text';
+
+  /// Se importó de un archivo .lrc: los tiempos son por línea ([LyricLine.at]).
+  static const sourceLrc = 'lrc';
 
   final List<LyricLine> lines;
   final String language;
@@ -64,13 +126,49 @@ class Lyrics {
   /// Corregida o pegada a mano (cada línea es un verso del usuario: no se vuelve a partir).
   final bool manual;
 
+  /// De dónde salió: [sourceHeard] (voz), [sourceText] (usuario) o [sourceLrc] (.lrc).
+  final String source;
+
   bool get isEmpty => lines.isEmpty;
+
+  /// Letra escrita o importada por el usuario (no transcrita de la voz).
+  bool get isUserLyrics => source != sourceHeard;
+
+  /// ¿Hay horas con las que resaltar la línea que suena?
+  ///
+  /// La de la voz siempre las trae (palabra a palabra); la del usuario, solo si tiene
+  /// alguna línea con [LyricLine.at] (puesta a mano o traída de un .lrc).
+  bool get hasTiming =>
+      lines.isNotEmpty &&
+      (source == sourceHeard || lines.any((l) => l.at != null));
+
+  /// ¿Alguna línea tiene etiqueta de sección (절·후렴·브릿지…)?
+  bool get hasSectionTags => lines.any((l) => l.section != null);
+
+  /// Copia con la misma información de cabecera y otras líneas.
+  Lyrics withLines(
+    List<LyricLine> next, {
+    bool? manual,
+    String? source,
+    String? language,
+    double? length,
+  }) => Lyrics(
+    next,
+    language: language ?? this.language,
+    length: length ?? this.length,
+    manual: manual ?? this.manual,
+    source: source ?? this.source,
+  );
 
   /// Lee el json del motor. Whisper suele juntar dos versos en un segmento («…arrogante De
   /// piedra…»): se parte donde hay una pausa y la palabra siguiente va en mayúscula.
   static Lyrics parse(String json) {
     final m = jsonDecode(json) as Map<String, dynamic>;
     final manual = m['manual'] == true;
+    final src = m['source'];
+    final source = src == sourceText || src == sourceLrc
+        ? src as String
+        : sourceHeard;
     final out = <LyricLine>[];
     for (final seg in (m['lines'] as List? ?? const [])) {
       final s = seg as Map<String, dynamic>;
@@ -79,9 +177,13 @@ class Lyrics {
           LyricWord((w[0] as num).toDouble(), w[1] as String),
       ];
       if (words.isEmpty) continue;
-      final end = (s['end'] as num).toDouble();
-      if (manual) {
-        out.add(LyricLine(words, end));
+      final end = (s['end'] as num?)?.toDouble() ?? 0;
+      final section = SectionType.byId(s['section']);
+      final at = (s['at'] as num?)?.toDouble();
+      final para = (s['para'] as num?)?.toInt() ?? 0;
+      if (manual || source != sourceHeard) {
+        // Las del usuario (o corregidas a mano) no se vuelven a partir.
+        out.add(LyricLine(words, end, section: section, at: at, para: para));
       } else {
         out.addAll(splitSegment(words, end));
       }
@@ -90,20 +192,28 @@ class Lyrics {
       out,
       language: m['language'] as String? ?? '',
       length: (m['length'] as num?)?.toDouble() ?? 0,
-      manual: manual,
+      manual: manual || source != sourceHeard,
+      source: source,
     );
   }
 
-  /// El json con el mismo formato que el del motor (una línea por segmento).
+  /// El json con el mismo formato que el del motor (una línea por segmento) más los
+  /// campos opcionales del usuario: `at` (hora de la línea), `section` (etiqueta de
+  /// sección) y `para` (párrafo). Un lector antiguo ignora lo que no conoce.
   String toJson() => jsonEncode({
+    if (source != sourceHeard) 'schemaVersion': 2,
+    if (source != sourceHeard) 'source': source,
     'language': language,
     'length': length,
-    if (manual) 'manual': true,
+    if (manual || source != sourceHeard) 'manual': true,
     'lines': [
       for (final l in lines)
         {
+          if (l.at != null) 'at': l.at,
           'start': l.start,
           'end': l.end,
+          if (l.section != null) 'section': l.section!.id,
+          if (l.para > 0) 'para': l.para,
           'words': [
             for (final w in l.words) [w.time, w.text],
           ],
@@ -120,10 +230,18 @@ class Lyrics {
   /// Las que no tienen pareja se reparten entre sus vecinas.
   static Lyrics align(Lyrics heard, String text) {
     final hw = heard.words;
-    final verses = [
-      for (final raw in const LineSplitter().convert(text))
-        if (raw.trim().isNotEmpty) raw.trim().split(RegExp(r'\s+')),
-    ];
+    final verses = <List<String>>[];
+    final paras = <int>[];
+    var para = 0;
+    for (final raw in const LineSplitter().convert(text)) {
+      final t = raw.trim();
+      if (t.isEmpty) {
+        if (verses.isNotEmpty && paras.last == para) para++;
+        continue;
+      }
+      verses.add(t.split(RegExp(r'\s+')));
+      paras.add(para);
+    }
     final ww = [for (final v in verses) ...v];
     final times = List<double?>.filled(ww.length, null);
     if (hw.isNotEmpty && ww.isNotEmpty) {
@@ -135,8 +253,14 @@ class Lyrics {
     final filled = _fillTimes(times, heard.length);
     final lines = <LyricLine>[];
     var k = 0;
-    for (final v in verses) {
-      lines.add(LyricLine([for (final t in v) LyricWord(filled[k++], t)], 0));
+    for (final (vi, v) in verses.indexed) {
+      lines.add(
+        LyricLine(
+          [for (final t in v) LyricWord(filled[k++], t)],
+          0,
+          para: paras[vi],
+        ),
+      );
     }
     final lastEnd = heard.lines.isEmpty
         ? heard.length
@@ -150,6 +274,7 @@ class Lyrics {
           LyricLine(
             lines[i].words,
             i + 1 < lines.length ? lines[i + 1].start : lastEnd,
+            para: lines[i].para,
           ),
       ],
       language: heard.language,
@@ -157,6 +282,211 @@ class Lyrics {
       manual: true,
     );
   }
+
+  /// Lee texto pegado por el usuario: cada línea no vacía es un verso. Las líneas en
+  /// blanco separan párrafos (`para`) y las cabeceras entre corchetes (`[후렴]`,
+  /// `[Chorus]`, `[Verse 1]`…) se convierten en etiqueta de sección y no se muestran.
+  static Lyrics parseText(String text) {
+    final out = <LyricLine>[];
+    var para = 0;
+    var paraHasLines = false;
+    SectionType? section;
+    for (final raw in const LineSplitter().convert(text)) {
+      final line = raw.trim();
+      if (line.isEmpty) {
+        if (paraHasLines) {
+          para++;
+          paraHasLines = false;
+        }
+        continue;
+      }
+      final header = sectionHeader(line);
+      if (header != null) {
+        section = header;
+        if (paraHasLines) {
+          para++;
+          paraHasLines = false;
+        }
+        continue;
+      }
+      out.add(LyricLine([LyricWord(0, line)], 0, section: section, para: para));
+      paraHasLines = true;
+    }
+    return Lyrics(out, manual: true, source: sourceText);
+  }
+
+  /// Lee un archivo .lrc: etiquetas `[mm:ss.xx]` / `[mm:ss.xxx]` (varias en una misma
+  /// línea = el mismo verso repetido a esas horas), cabeceras de sección (`[Chorus]`,
+  /// `[후렴]`…) y metadatos (`[ti:]`, `[ar:]`…) que se ignoran sin romper nada.
+  static Lyrics parseLrc(String lrc, {double length = 0}) {
+    final out = <LyricLine>[];
+    var para = 0;
+    var paraHasLines = false;
+    SectionType? section;
+    for (final raw in const LineSplitter().convert(lrc)) {
+      final line = raw.trim();
+      if (line.isEmpty) {
+        if (paraHasLines) {
+          para++;
+          paraHasLines = false;
+        }
+        continue;
+      }
+      final times = [for (final m in _timeTag.allMatches(line)) _tagSeconds(m)];
+      if (times.isEmpty) {
+        final header = sectionHeader(line);
+        if (header != null) {
+          section = header;
+          if (paraHasLines) {
+            para++;
+            paraHasLines = false;
+          }
+          continue;
+        }
+        // Metadatos [ti:…], [ar:…], [offset:…]: se ignoran.
+        if (_isBracketOnly(line)) continue;
+        // Un verso sin hora dentro de un .lrc: se muestra sin sincronizar.
+        out.add(
+          LyricLine([LyricWord(0, line)], 0, section: section, para: para),
+        );
+        paraHasLines = true;
+        continue;
+      }
+      final text = line.replaceAll(_timeTag, '').trim();
+      if (text.isEmpty) continue;
+      for (final t in times) {
+        out.add(
+          LyricLine(
+            [LyricWord(t, text)],
+            0,
+            section: section,
+            at: t,
+            para: para,
+          ),
+        );
+      }
+      paraHasLines = true;
+    }
+    // Si todo tiene hora, la letra se muestra en orden de tiempo.
+    if (out.isNotEmpty && out.every((l) => l.at != null)) {
+      final withIndex = [for (final (i, l) in out.indexed) (i, l)];
+      withIndex.sort((a, b) {
+        final c = a.$2.at!.compareTo(b.$2.at!);
+        return c != 0 ? c : a.$1.compareTo(b.$1);
+      });
+      out
+        ..clear()
+        ..addAll([for (final (_, l) in withIndex) l]);
+    }
+    return Lyrics(
+      _withEnds(out, length),
+      length: length,
+      manual: true,
+      source: sourceLrc,
+    );
+  }
+
+  /// Lo que el usuario pega o trae de un archivo: si trae horas de .lrc, [parseLrc];
+  /// si no, [parseText].
+  static Lyrics parseAny(String content, {double length = 0}) =>
+      _timeTag.hasMatch(content)
+      ? parseLrc(content, length: length)
+      : parseText(content);
+
+  /// Etiqueta de sección de una línea entre corchetes (`[후렴]`, `[Chorus]`, `[1절]`,
+  /// `[Pre-Chorus]`, `[싸비]`…). Si no es una cabecera conocida, null.
+  static SectionType? sectionHeader(String rawLine) {
+    final t = rawLine.trim();
+    if (t.length < 3 || !t.startsWith('[') || !t.endsWith(']')) return null;
+    if (_timeTag.hasMatch(t)) return null;
+    final inner = t.substring(1, t.length - 1).trim();
+    if (inner.isEmpty || inner.contains('[') || inner.contains(']')) {
+      return null;
+    }
+    if (inner.contains(':')) return null; // [ti:…], [ar:…], [offset:…]
+    var k = inner.toLowerCase();
+    k = k.replaceAll(RegExp(r'\([^)]*\)'), '');
+    k = k.replaceAll(RegExp(r'[\s\-_·.]+'), '');
+    k = k.replaceAll(RegExp(r'\d+'), '');
+    if (k.isEmpty) return null;
+    return _sectionHeaders[k];
+  }
+
+  static final _timeTag = RegExp(r'\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]');
+
+  static bool _isBracketOnly(String line) =>
+      line.length >= 2 && line.startsWith('[') && line.endsWith(']');
+
+  static double _tagSeconds(RegExpMatch m) {
+    final min = int.parse(m.group(1)!);
+    final sec = int.parse(m.group(2)!);
+    final frac = m.group(3);
+    final part = frac == null
+        ? 0.0
+        : int.parse(frac) / math.pow(10, frac.length);
+    return min * 60 + sec + part;
+  }
+
+  /// Nombres de cabecera de sección (sin espacios, guiones ni números) → tipo.
+  static const _sectionHeaders = <String, SectionType>{
+    'intro': SectionType.intro,
+    '인': SectionType.intro,
+    '인트로': SectionType.intro,
+    '전주': SectionType.intro,
+    'introduccion': SectionType.intro,
+    'introducción': SectionType.intro,
+    'verse': SectionType.verse,
+    'verso': SectionType.verse,
+    'versos': SectionType.verse,
+    'estrofa': SectionType.verse,
+    '절': SectionType.verse,
+    '버스': SectionType.verse,
+    'prechorus': SectionType.preChorus,
+    'pre': SectionType.preChorus,
+    '프리': SectionType.preChorus,
+    '프리코러스': SectionType.preChorus,
+    'precoro': SectionType.preChorus,
+    'preestribillo': SectionType.preChorus,
+    'chorus': SectionType.chorus,
+    '코러스': SectionType.chorus,
+    '후렴': SectionType.chorus,
+    '싸비': SectionType.chorus,
+    'coro': SectionType.chorus,
+    'estribillo': SectionType.chorus,
+    'refrain': SectionType.chorus,
+    'bridge': SectionType.bridge,
+    '브릿지': SectionType.bridge,
+    '브리지': SectionType.bridge,
+    'puente': SectionType.bridge,
+    'outro': SectionType.outro,
+    '아웃': SectionType.outro,
+    '아웃트로': SectionType.outro,
+    '후주': SectionType.outro,
+    'final': SectionType.outro,
+  };
+
+  /// Pone fin a cada línea: donde empieza la siguiente (o [length] en la última).
+  static List<LyricLine> _withEnds(List<LyricLine> lines, double length) {
+    final out = <LyricLine>[];
+    for (var i = 0; i < lines.length; i++) {
+      final l = lines[i];
+      final next = i + 1 < lines.length ? lines[i + 1] : null;
+      final double end;
+      if (l.at != null) {
+        final base = next?.at != null
+            ? next!.at!
+            : (length > 0 ? length : l.at! + 4);
+        end = math.max(l.at!, base);
+      } else {
+        end = length > 0 ? length : 0;
+      }
+      out.add(l.withEnd(end));
+    }
+    return out;
+  }
+
+  /// Misma letra con los fines recalculados (tras poner o quitar horas).
+  Lyrics normalizedEnds() => withLines(_withEnds(lines, length));
 
   /// Pares (oída, escrita) por programación dinámica: sustituir cuesta 1 − parecido y
   /// saltarse una palabra 0,7 (así una palabra mal oída se empareja con la buena en su sitio).
@@ -348,7 +678,11 @@ class Lyrics {
   }
 
   /// Línea que suena en [sec]: la última que ya empezó (−1 antes de la primera).
+  ///
+  /// En la letra escrita o importada por el usuario solo cuentan las líneas con hora
+  /// ([LyricLine.at]); una línea sin hora nunca se resalta.
   int lineAt(double sec) {
+    if (source != sourceHeard) return timedLineAt(sec);
     var lo = 0, hi = lines.length - 1, ans = -1;
     while (lo <= hi) {
       final mid = (lo + hi) >> 1;
@@ -360,6 +694,219 @@ class Lyrics {
       }
     }
     return ans;
+  }
+
+  /// Línea con hora ([LyricLine.at]) que suena en [sec]: la de hora más grande que ya
+  /// pasó (−1 si ninguna).
+  int timedLineAt(double sec) {
+    var best = -1;
+    var bestAt = double.negativeInfinity;
+    for (var i = 0; i < lines.length; i++) {
+      final a = lines[i].at;
+      if (a != null && a <= sec && a >= bestAt) {
+        best = i;
+        bestAt = a;
+      }
+    }
+    return best;
+  }
+
+  /// La línea que suena y la siguiente en [sec] (Stage Mode: ahora / luego).
+  ///
+  /// Si todavía no empezó ninguna, ahora = −1 y luego = 0. Si ya no hay siguiente, −1.
+  ({int now, int next}) linesNowNext(double sec) {
+    final cur = hasTiming ? lineAt(sec) : -1;
+    if (cur < 0) return (now: -1, next: lines.isEmpty ? -1 : 0);
+    return (now: cur, next: cur + 1 < lines.length ? cur + 1 : -1);
+  }
+
+  /// Copia con la etiqueta de sección de la línea [index] cambiada (null la quita).
+  Lyrics withLineSection(int index, SectionType? type) {
+    if (index < 0 || index >= lines.length) return this;
+    final next = [...lines];
+    next[index] = next[index].withSection(type);
+    return withLines(next);
+  }
+
+  /// Copia con la hora de la línea [index] puesta a [sec] (null la quita).
+  Lyrics withLineTime(int index, double? sec) {
+    if (index < 0 || index >= lines.length) return this;
+    final next = [...lines];
+    next[index] = next[index].withAt(sec);
+    return withLines(_withEnds(next, length));
+  }
+
+  /// Copia sin ninguna hora de línea (la letra queda para sincronizar de nuevo).
+  Lyrics withTimesCleared() =>
+      withLines(_withEnds([for (final l in lines) l.withAt(null)], length));
+
+  /// Copia con las etiquetas de sección de [byLine] puestas por índice de línea.
+  /// Si [clearOthers] es verdad, las líneas que no están en el mapa se quedan sin etiqueta.
+  Lyrics withSections(
+    Map<int, SectionType> byLine, {
+    bool clearOthers = false,
+  }) {
+    final next = <LyricLine>[];
+    for (var i = 0; i < lines.length; i++) {
+      final t = byLine[i];
+      if (t != null) {
+        next.add(lines[i].withSection(t));
+      } else if (clearOthers) {
+        next.add(lines[i].withSection(null));
+      } else {
+        next.add(lines[i]);
+      }
+    }
+    return withLines(next);
+  }
+
+  /// Párrafos (bloques de líneas seguidas con el mismo [LyricLine.para]) con su
+  /// propuesta de sección, determinista y sin red ni modelos:
+  ///  - un bloque que aparece 2 veces o más (mismo texto) → 후렴(chorus)
+  ///  - los bloques únicos de la parte de adelante → 절(verse)
+  ///  - un bloque único y corto de la parte de atrás → 브릿지(bridge)
+  List<SectionBlockSuggestion> suggestSectionBlocks() {
+    if (lines.isEmpty) return const [];
+    final blocks = <List<int>>[];
+    for (var i = 0; i < lines.length; i++) {
+      if (i == 0 || lines[i].para != lines[i - 1].para) {
+        blocks.add([i]);
+      } else {
+        blocks.last.add(i);
+      }
+    }
+    String key(List<int> b) =>
+        b.map((i) => _blockKey(lines[i].text)).join('\n');
+    final keys = [for (final b in blocks) key(b)];
+    final counts = <String, int>{};
+    for (final k in keys) {
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    bool repeated(int i) => counts[keys[i]]! >= 2;
+    var lastChorus = -1;
+    for (var i = 0; i < blocks.length; i++) {
+      if (repeated(i)) lastChorus = i;
+    }
+    final maxLines = blocks.map((b) => b.length).reduce(math.max);
+    bool isShort(int i) =>
+        blocks[i].length <= 2 || blocks[i].length * 2 <= maxLines;
+    final out = <SectionBlockSuggestion>[];
+    for (var i = 0; i < blocks.length; i++) {
+      final SectionType type;
+      if (repeated(i)) {
+        type = SectionType.chorus;
+      } else if (lastChorus < 0) {
+        // Sin 후렴: la mitad de adelante es 절, y detrás solo lo corto es 브릿지.
+        type = i < blocks.length / 2
+            ? SectionType.verse
+            : (isShort(i) ? SectionType.bridge : SectionType.verse);
+      } else if (i < lastChorus) {
+        type = SectionType.verse;
+      } else {
+        // Después del last 후렴: un bloque único y corto es 브릿지.
+        type = isShort(i) ? SectionType.bridge : SectionType.verse;
+      }
+      out.add(
+        SectionBlockSuggestion(
+          lines: blocks[i],
+          type: type,
+          repeated: repeated(i),
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// Lo mismo que [suggestSectionBlocks] como índice de línea → sección.
+  Map<int, SectionType> suggestSections() {
+    final out = <int, SectionType>{};
+    for (final b in suggestSectionBlocks()) {
+      for (final i in b.lines) {
+        out[i] = b.type;
+      }
+    }
+    return out;
+  }
+
+  static String _blockKey(String text) =>
+      text.toLowerCase().replaceAll(RegExp("[\\s.,!?~…·\\-–—\"'“”‘’()]+"), '');
+
+  /// La letra en formato .lrc (solo las líneas con hora), con cabeceras de sección.
+  String toLrc() {
+    final b = StringBuffer();
+    SectionType? lastSection;
+    int? lastPara;
+    for (final l in lines) {
+      final at = l.at;
+      if (at == null) continue;
+      if (l.section != null && l.section != lastSection) {
+        b.writeln('[${_lrcHeader(l.section!)}]');
+        lastSection = l.section;
+      }
+      if (lastPara != null && l.para != lastPara) b.writeln();
+      lastPara = l.para;
+      b.writeln('[${_lrcTime(at)}] ${l.text}');
+    }
+    return b.toString();
+  }
+
+  static String _lrcTime(double sec) {
+    final cs = (sec * 100).round();
+    final mm = cs ~/ 6000;
+    final ss = (cs ~/ 100) % 60;
+    final cc = cs % 100;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(mm)}:${two(ss)}.${two(cc)}';
+  }
+
+  static String _lrcHeader(SectionType t) => switch (t) {
+    SectionType.intro => 'Intro',
+    SectionType.verse => 'Verse',
+    SectionType.preChorus => 'Pre-Chorus',
+    SectionType.chorus => 'Chorus',
+    SectionType.bridge => 'Bridge',
+    SectionType.outro => 'Outro',
+  };
+
+  /// Nombre del .lrc que acompaña a `lyrics.json` (compatible con otros programas).
+  static const lrcFile = 'lyrics.lrc';
+
+  static int _saveSeq = 0;
+
+  /// Guarda la letra escrita/importada por el usuario: `lyrics.json` (formato propio)
+  /// y `lyrics.lrc` si hay horas. Escribe a un temporal y lo renombra.
+  ///
+  /// Es síncrono a propósito: el texto pesa unos pocos KB y así dos toques seguidos
+  /// («지금 찍기» dos veces) nunca se pisan ni dejan la UI esperando al disco.
+  static Lyrics saveUser(String stemsDir, Lyrics lyrics) {
+    final out = lyrics.isUserLyrics ? lyrics.normalizedEnds() : lyrics;
+    final json = File('$stemsDir/lyrics.json');
+    final tmp = File(
+      '${json.path}.${DateTime.now().microsecondsSinceEpoch}-${_saveSeq++}.tmp',
+    );
+    try {
+      tmp.writeAsStringSync(out.toJson(), flush: true);
+      tmp.renameSync(json.path);
+    } catch (_) {
+      if (tmp.existsSync()) tmp.deleteSync();
+      rethrow;
+    }
+    final lrc = File('$stemsDir/$lrcFile');
+    if (out.isUserLyrics && out.hasTiming) {
+      final tmpL = File(
+        '${lrc.path}.${DateTime.now().microsecondsSinceEpoch}-${_saveSeq++}.tmp',
+      );
+      try {
+        tmpL.writeAsStringSync(out.toLrc(), flush: true);
+        tmpL.renameSync(lrc.path);
+      } catch (_) {
+        if (tmpL.existsSync()) tmpL.deleteSync();
+        rethrow;
+      }
+    } else if (lrc.existsSync()) {
+      lrc.deleteSync();
+    }
+    return out;
   }
 
   /// Acordes que empiezan durante cada línea, sobre la palabra que se canta en ese momento.
@@ -397,12 +944,22 @@ class Lyrics {
   }
 
   /// Lee `lyrics.json` si ya existe (null si no se ha transcrito o está dañado).
+  /// Si no hay `lyrics.json`, mira `lyrics.lrc`.
   static Future<Lyrics?> cached(String stemsDir) async {
     try {
       return parse(await File('$stemsDir/lyrics.json').readAsString());
     } on FileSystemException {
-      return null;
+      // Sin json: se prueba el .lrc.
     } on FormatException {
+      // Json dañado: se prueba el .lrc.
+    } on TypeError {
+      // Json con otra forma: se prueba el .lrc.
+    }
+    try {
+      final raw = await File('$stemsDir/$lrcFile').readAsString();
+      final l = parseLrc(raw);
+      return l.lines.isEmpty ? null : l;
+    } on Object {
       return null;
     }
   }
