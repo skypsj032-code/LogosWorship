@@ -15,13 +15,17 @@ import 'engine/chords.dart';
 import 'engine/export.dart';
 import 'engine/lyrics.dart';
 import 'engine/section_markers.dart';
+import 'engine/section_queue.dart';
+import 'engine/service_lock.dart';
 import 'engine/song_mix.dart';
 import 'engine/stem_player.dart';
 import 'engine/worship_pad.dart';
 import 'engine/worship_pad_bridge.dart';
+import 'stage_mode_screen.dart';
 import 'ui/chord_diagram.dart';
 import 'ui/palette.dart';
 import 'ui/section_marker_bar.dart';
+import 'ui/service_lock_button.dart';
 import 'ui/worship_pad_bar.dart';
 import 'worship_presets.dart';
 
@@ -35,6 +39,8 @@ class MixerScreen extends StatefulWidget {
     required this.modelsDir,
     required this.threads,
     this.player,
+    this.initialBook,
+    this.initialGrid,
   });
   final String title;
   final String stemsDir;
@@ -44,6 +50,12 @@ class MixerScreen extends StatefulWidget {
   /// 테스트용: 네이티브 라이브러리 없이 이미 열어 둔 재생자를 넣는다. 평소에는 null.
   @visibleForTesting
   final StemPlayer? player;
+
+  /// 테스트용: beats.json·sections.json 파일을 읽는 대신 처음부터 들고 있을 마커·박자.
+  @visibleForTesting
+  final SectionBook? initialBook;
+  @visibleForTesting
+  final BeatGrid? initialGrid;
 
   @override
   State<MixerScreen> createState() => _MixerScreenState();
@@ -151,6 +163,22 @@ class _MixerScreenState extends State<MixerScreen> {
   // _padBridge(StemPlayer.pad)로 넘긴다. 패드 심볼이 없는 OFF 빌드에서는 브리지가 no-op.
   WorshipPadState _pad = const WorshipPadState();
   WorshipPadBridge? _padBridge;
+  // 3단계 — 마디 경계 섹션 점프·섹션 루프 예약과 NOW/NEXT 계산(순수 모델).
+  final _queue = SectionQueue();
+  // 예약 점프를 다음 마디 첫 박에 맞춰 실행하려고 남은 시간만큼만 재는 한 번짜리 타이머.
+  Timer? _boundary;
+  Duration? _boundaryDelay;
+  // 서비스 락: 예배 중 실수로 곡을 나가거나 마커를 고치지 않게 막는다.
+  final _lock = ServiceLock();
+  // Stage Mode 화면에 흘려보내는 최신 상태.
+  late final ValueNotifier<StageModeState> _stage = ValueNotifier(
+    StageModeState(
+      title: widget.title,
+      snapshot: _queue.snapshot(posSec: 0, playing: false, durationSec: 0),
+      pad: _pad,
+      locked: _lock.locked,
+    ),
+  );
   bool _meterHelp =
       false; // «¿Para qué sirve?» abierto en el panel del metrónomo
 
@@ -203,8 +231,26 @@ class _MixerScreenState extends State<MixerScreen> {
         if (mounted) setState(() => _mixWave = mix);
       }, onError: (_) {});
       // 박자는 단일 MR·멀티트랙 모두에서 섹션 마커 스냅에 쓴다.
-      _loadBeats();
-      _loadSections();
+      final seedGrid = widget.initialGrid;
+      final seedBook = widget.initialBook;
+      if (seedGrid != null) {
+        // 테스트용: 파일을 읽지 않고 바로 마커·박자를 들고 시작한다.
+        _beats = seedGrid;
+        if (!_player!.multitrack) {
+          _player!.setClicks(seedGrid.beats, seedGrid.downbeats);
+          _player!.setClickVolume(_clickOn ? _clickVol : 0);
+        }
+        _sections.load(seedBook ?? SectionBook(), seedGrid);
+        _queue.setBook(_sections.book, grid: seedGrid);
+      } else if (seedBook != null) {
+        _sections.load(seedBook, null);
+        _queue.setBook(_sections.book);
+        _loadBeats();
+      } else {
+        _loadBeats();
+        _loadSections();
+      }
+      _syncStage();
       if (!_player!.multitrack) _analyze();
     } on StateError catch (e) {
       _error = e.message;
@@ -267,13 +313,22 @@ class _MixerScreenState extends State<MixerScreen> {
       if (!mounted) return;
       // 박자가 먼저 준비돼 있으면 그 마디 시각에 맞춘다. 읽기 전 편집은 막혀 있으므로
       // 여기서 읽어 온 책이 곧 지금 상태다.
-      setState(() => _sections.load(b, _beats));
+      setState(() {
+        _sections.load(b, _beats);
+        _queue.setBook(_sections.book, grid: _beats);
+      });
+      _syncStage();
     });
   }
 
   @override
   void dispose() {
     _tick?.cancel();
+    _boundary?.cancel();
+    _boundary = null;
+    // 다른 곡으로 바뀌거나 화면을 닫을 때: 대기 중인 예약·루프를 모두 푼다.
+    _queue.reset();
+    _stage.dispose();
     _life.dispose();
     _chordScroll.dispose();
     _chordsProgress.dispose();
@@ -288,8 +343,10 @@ class _MixerScreenState extends State<MixerScreen> {
   void _update() {
     final p = _player;
     if (p == null || !mounted) return;
-    final pos = p.position;
+    var pos = p.position;
     final playing = p.playing;
+    // 예약 점프·섹션 루프를 진행한다: 필요하면 기존 엔진 API로 seek·setLoop를 부른다.
+    pos = _runQueue(p, pos, playing);
     var meters = false;
     for (final s in p.stems) {
       // Medidor con caída suave; el motor da el pico desde la última lectura.
@@ -313,6 +370,13 @@ class _MixerScreenState extends State<MixerScreen> {
       }
     }
     pad = pad.advance(0.033);
+    final durSec = p.duration.inMicroseconds / 1e6;
+    final snap = _queue.snapshot(
+      posSec: pos.inMicroseconds / 1e6,
+      playing: playing,
+      durationSec: durSec,
+    );
+    _scheduleBoundary(snap, playing);
     // Solo se redibuja si algo cambió (en pausa no gasta batería).
     if (pos != _pos || playing != _playing || meters || pad != _pad) {
       setState(() {
@@ -321,6 +385,216 @@ class _MixerScreenState extends State<MixerScreen> {
         _pad = pad;
       });
     }
+    _stage.value = StageModeState(
+      title: widget.title,
+      snapshot: snap,
+      pad: pad,
+      locked: _lock.locked,
+      tempoPct: _tempoPct,
+    );
+  }
+
+  /// 큐에 위치를 알리고 돌려받은 일(예약 점프·루프 설정/해제)을 기존 엔진 API로 실행한다.
+  /// 점프로 이동했으면 이동한 뒤의 위치를 돌려준다.
+  Duration _runQueue(StemPlayer p, Duration pos, bool playing) {
+    final durSec = p.duration.inMicroseconds / 1e6;
+    var cur = pos;
+    // 한 번에 두 단계까지: 점프 뒤 그 자리에서 루프 정리 같은 일이 바로 따라올 수 있다.
+    for (var i = 0; i < 2; i++) {
+      final actions = _queue.tick(
+        posSec: cur.inMicroseconds / 1e6,
+        playing: playing,
+        durationSec: durSec,
+      );
+      if (actions.isEmpty) break;
+      var moved = false;
+      for (final a in actions) {
+        if (_applySectionAction(p, a)) moved = true;
+      }
+      if (!moved) break;
+      cur = p.position;
+    }
+    return cur;
+  }
+
+  /// [SectionAction] 하나를 실행한다. 위치가 바뀌었으면 true.
+  bool _applySectionAction(StemPlayer p, SectionAction a) {
+    switch (a.kind) {
+      case SectionActionKind.jump:
+        final to = a.seekToSec;
+        if (to == null) return false;
+        HapticFeedback.selectionClick();
+        // 점프가 실행될 때 A-B 반복이 남아 있으면 함께 푼다(엔진 루프 하나를 같이 쓴다).
+        if (_loopA != null || _loopB != null) {
+          _loopA = _loopB = null;
+          p.clearLoop();
+        }
+        p.seek(_secToDuration(to, p.duration));
+        return true;
+      case SectionActionKind.setLoop:
+        final start = a.loopStartSec, end = a.loopEndSec;
+        if (start == null || end == null) return false;
+        // 섹션 루프는 A-B 반복과 같은 엔진 루프를 쓰므로 A-B 표시를 내린다.
+        if (_loopA != null || _loopB != null) _loopA = _loopB = null;
+        p.setLoop(
+          _secToDuration(start, p.duration),
+          _secToDuration(end, p.duration),
+        );
+        final to = a.seekToSec;
+        if (to != null) {
+          p.seek(_secToDuration(to, p.duration));
+          return true;
+        }
+        return false;
+      case SectionActionKind.clearLoop:
+        p.clearLoop();
+        return false;
+    }
+  }
+
+  static Duration _secToDuration(double sec, Duration total) {
+    final d = Duration(microseconds: (sec * 1e6).round());
+    if (d < Duration.zero) return Duration.zero;
+    return d > total ? total : d;
+  }
+
+  /// 예약 점프가 있으면 다음 마디 경계에 맞춰 한 번짜리 타이머를 건다(33 ms 틱보다 정확히).
+  /// 남은 시간이 바뀌면(틱이 돌 때마다) 타이머를 다시 잡는다.
+  void _scheduleBoundary(SectionSnapshot snap, bool playing) {
+    final to = snap.toBoundarySec;
+    if (!playing || !snap.hasPending || to == null) {
+      _boundary?.cancel();
+      _boundary = null;
+      _boundaryDelay = null;
+      return;
+    }
+    final rate = _tempoPct / 100;
+    final ms = (to / rate * 1000).ceil() + 4;
+    final due = Duration(milliseconds: math.max(0, ms));
+    if (_boundary != null && _boundaryDelay == due) return;
+    _boundary?.cancel();
+    _boundaryDelay = due;
+    _boundary = Timer(due, () {
+      _boundary = null;
+      _boundaryDelay = null;
+      _update();
+    });
+  }
+
+  /// Stage Mode 화면의 최신 상태를 맞춘다.
+  void _syncStage() {
+    final p = _player;
+    if (p == null) return;
+    final pos = p.position;
+    _stage.value = StageModeState(
+      title: widget.title,
+      snapshot: _queue.snapshot(
+        posSec: pos.inMicroseconds / 1e6,
+        playing: p.playing,
+        durationSec: p.duration.inMicroseconds / 1e6,
+      ),
+      pad: _pad,
+      locked: _lock.locked,
+      tempoPct: _tempoPct,
+    );
+  }
+
+  /// 서비스 락 안내 문구(스낵바·A-B 반복 메시지에 함께 쓴다).
+  String get _lockedNoticeText => tr(
+    'Bloqueo de servicio: mantén pulsado el candado 2 s para desbloquear',
+    'Service lock: hold the lock 2 s to unlock',
+    '서비스 락 중이에요 — 자물쇠를 2초 길게 눌러 해제하세요',
+  );
+
+  void _noticeLocked() {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(_lockedNoticeText)));
+  }
+
+  bool _allow(ServiceAction a) {
+    if (_lock.allows(a)) return true;
+    _noticeLocked();
+    return false;
+  }
+
+  void _lockService() {
+    HapticFeedback.mediumImpact();
+    setState(() => _lock.lock());
+    _syncStage();
+  }
+
+  void _unlockService() {
+    if (!mounted) return;
+    setState(() => _lock.unlock());
+    _syncStage();
+  }
+
+  /// 믹서 화면의 자물쇠: 길게 누르면 확인 대화상자 뒤에 푼다.
+  Future<void> _confirmUnlock() async {
+    final ok = await confirmServiceUnlock(context);
+    if (!ok || !mounted) return;
+    _unlockService();
+  }
+
+  /// 섹션 타일: 다음 마디 첫 박에 실행되도록 예약한다(같은 타일을 다시 누르면 취소).
+  void _stageJump(int index) {
+    if (!_allow(ServiceAction.jumpSection)) return;
+    HapticFeedback.selectionClick();
+    final armed = _queue.armJump(index);
+    // A-B 반복이 걸려 있으면 그 끝에서 되돌아가 마디 경계에 닿지 못한다: 점프를 걸면 A-B는 푼다.
+    if (armed && (_loopA != null || _loopB != null)) {
+      setState(() => _loopA = _loopB = null);
+      _player?.clearLoop();
+    }
+    _update();
+  }
+
+  /// 현재 섹션 반복 토글.
+  void _stageToggleLoop() {
+    if (!_allow(ServiceAction.loopSection)) return;
+    HapticFeedback.selectionClick();
+    _update(); // 지금 위치로 현재 섹션을 먼저 확정한다
+    final on = _queue.toggleLoop();
+    // 섹션 반복을 켜면 A-B 반복 표시는 내린다(같은 엔진 루프를 쓴다).
+    if (on && (_loopA != null || _loopB != null)) {
+      setState(() => _loopA = _loopB = null);
+    }
+    _update();
+  }
+
+  /// Stage Mode 화면을 연다. 화면이 열려 있는 동안에도 이 화면의 33 ms 틱이 계속 돌아
+  /// 예약 점프·루프를 실행하고 _stage로 상태를 흘려보낸다.
+  void _openStageMode() {
+    _syncStage();
+    _keepScreenOn(true);
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => StageModeScreen(
+              state: _stage,
+              onJump: _stageJump,
+              onToggleLoop: _stageToggleLoop,
+              onPlayPause: _togglePlay,
+              onPadEnabled: (v) {
+                HapticFeedback.selectionClick();
+                _setPad((s) => s.setEnabled(v));
+              },
+              onPadKey: (k) {
+                HapticFeedback.selectionClick();
+                _setPad((s) => s.setKey(k));
+              },
+              onPadKeep: (v) => _setPad((s) => s.withKeepOnStop(v)),
+              onLock: _lockService,
+              onUnlock: _unlockService,
+            ),
+          ),
+        )
+        .whenComplete(() {
+          if (!mounted) return;
+          _keepScreenOn(_split); // 무대 모드에서 나오면 원래 화면 유지 설정으로
+          _update();
+        });
   }
 
   void _restoreMix() {
@@ -537,6 +811,7 @@ class _MixerScreenState extends State<MixerScreen> {
     final bridge = _padBridge;
     if (bridge != null) pushPadChanges(bridge, _pad, next);
     setState(() => _pad = next);
+    _syncStage();
   }
 
   /// 12키 워십 패드 바 — 라이브 탭에서 곡 사이·멘트 구간을 채운다.
@@ -602,6 +877,11 @@ class _MixerScreenState extends State<MixerScreen> {
 
   /// Devuelve un mensaje si no se pudo.
   String? _setA() {
+    if (!_lock.allows(ServiceAction.manualSeek)) return _lockedNoticeText;
+    // A-B 반복을 잡으면 섹션 반복·대기 중인 점프 예약은 풀린다(같은 엔진 루프를 쓴다).
+    _queue.clearLoop();
+    _queue.clearPending();
+    _drainQueue();
     setState(() {
       _loopA = _player!.position;
       if (_loopB != null && _loopB! <= _loopA!) _loopB = null;
@@ -611,6 +891,7 @@ class _MixerScreenState extends State<MixerScreen> {
   }
 
   String? _setB() {
+    if (!_lock.allows(ServiceAction.manualSeek)) return _lockedNoticeText;
     final now = _player!.position;
     if (_loopA == null || now <= _loopA! + const Duration(milliseconds: 200)) {
       return tr(
@@ -619,6 +900,9 @@ class _MixerScreenState extends State<MixerScreen> {
         '먼저 시작 지점(A)을 잡아 주세요',
       );
     }
+    _queue.clearLoop();
+    _queue.clearPending();
+    _drainQueue();
     setState(() => _loopB = now);
     _player!
       ..setLoop(_loopA, _loopB)
@@ -629,6 +913,13 @@ class _MixerScreenState extends State<MixerScreen> {
   void _clearLoop() {
     setState(() => _loopA = _loopB = null);
     _player!.clearLoop();
+  }
+
+  /// 큐가 돌려준 일(루프 해제 등)을 지금 바로 엔진에 반영한다.
+  void _drainQueue() {
+    final p = _player;
+    if (p == null) return;
+    _runQueue(p, p.position, p.playing);
   }
 
   void _setTempo(int pct) {
@@ -667,7 +958,9 @@ class _MixerScreenState extends State<MixerScreen> {
       _shownRow = -2;
       // 마디로 찍어 둔 마커와 되돌리기 기록을 새 타임라인에 맞춘다.
       _sections.setGrid(b);
+      _queue.setBook(_sections.book, grid: b);
     });
+    _syncStage();
   }
 
   /// 섹션 마커 바: 박자 상태 안내와 함께 지금 책을 보여 준다.
@@ -701,7 +994,7 @@ class _MixerScreenState extends State<MixerScreen> {
     }
     return SectionMarkerBar(
       book: _sections.book,
-      enabled: _sections.loaded,
+      enabled: _sections.loaded && _lock.allows(ServiceAction.addMarker),
       position: _pos,
       status: status,
       onAdd: _addSection,
@@ -723,6 +1016,7 @@ class _MixerScreenState extends State<MixerScreen> {
   void _addSection(SectionType type) {
     final p = _player;
     if (p == null) return;
+    if (!_allow(ServiceAction.addMarker)) return;
     final res = _sections.add(
       type,
       p.position.inMicroseconds / 1e6,
@@ -735,34 +1029,42 @@ class _MixerScreenState extends State<MixerScreen> {
       return;
     }
     HapticFeedback.mediumImpact();
-    setState(() {});
+    setState(() => _queue.setBook(_sections.book, grid: _beats));
     _saveSections();
+    _syncStage();
   }
 
   void _undoSection() {
+    if (!_allow(ServiceAction.undoMarker)) return;
     if (!_sections.undo()) return;
     HapticFeedback.selectionClick();
-    setState(() {});
+    setState(() => _queue.setBook(_sections.book, grid: _beats));
     _saveSections();
+    _syncStage();
   }
 
   void _deleteSection(SectionMarker m) {
+    if (!_allow(ServiceAction.deleteMarker)) return;
     if (!_sections.remove(m)) return;
     HapticFeedback.selectionClick();
-    setState(() {});
+    setState(() => _queue.setBook(_sections.book, grid: _beats));
     _saveSections();
+    _syncStage();
   }
 
   void _renameSection(SectionMarker m, String label) {
+    if (!_allow(ServiceAction.renameMarker)) return;
     if (!_sections.rename(m, label)) return;
-    setState(() {});
+    setState(() => _queue.setBook(_sections.book, grid: _beats));
     _saveSections();
+    _syncStage();
   }
 
   /// 마커를 누르면 그 시작 시각으로 바로 이동한다.
   void _seekSection(SectionMarker m) {
     final p = _player;
     if (p == null) return;
+    if (!_allow(ServiceAction.manualSeek)) return;
     HapticFeedback.selectionClick();
     final t = Duration(microseconds: (m.startSec * 1e6).round());
     p.seek(
@@ -896,118 +1198,131 @@ class _MixerScreenState extends State<MixerScreen> {
     final t = Theme.of(context).textTheme;
     return DefaultTabController(
       length: (_player?.multitrack ?? false) ? 2 : 5,
-      child: Scaffold(
-        body: SafeArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
-                child: Row(
-                  children: [
-                    const BackButton(),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Semantics(
-                            header: true,
-                            child: Text(
-                              widget.title,
-                              style: t.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                              maxLines: 2,
-                            ),
-                          ),
-                          if (_songFacts.isNotEmpty)
-                            Text(
-                              _songFacts,
-                              style: t.bodySmall?.copyWith(
-                                color: Palette.muted,
-                                fontFeatures: Palette.tabular,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (p != null)
-                      ValueListenableBuilder(
-                        valueListenable: Export.busy,
-                        builder: (context, busy, _) => IconButton(
-                          tooltip: busy
-                              ? tr('Exportando', 'Exporting', '내보내는 중')
-                              : tr('Exportar', 'Export', '내보내기'),
-                          onPressed: busy
-                              ? null
-                              : () => _sheet(context, _exportSheet),
-                          icon: busy
-                              ? const SizedBox.square(
-                                  dimension: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.file_download_outlined),
-                        ),
-                      ),
-                    if (p != null && !p.multitrack)
-                      IconButton(
-                        tooltip: tr(
-                          'Opciones de letra y acordes',
-                          'Lyrics and chord options',
-                          '가사·코드 옵션',
-                        ),
-                        onPressed: () => _sheet(context, _optionsSheet),
-                        icon: const Icon(Icons.tune_rounded),
-                      ),
-                  ],
-                ),
-              ),
-              if (p == null)
+      child: PopScope(
+        // 서비스 락 중에는 시스템 뒤로가기로 곡을 나가지 못한다.
+        canPop: !_lock.locked,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _lock.locked) _noticeLocked();
+        },
+        child: Scaffold(
+          body: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
                 Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Text(
-                    tr(
-                      'No se pudieron abrir las pistas: ${_error ?? ''}',
-                      'Couldn\'t open the stems: ${_error ?? ''}',
-                      '트랙을 열지 못했어요: ${_error ?? ''}',
-                    ),
-                    style: TextStyle(color: Palette.danger),
-                  ),
-                )
-              else ...[
-                if (_visualOn && _beats != null && !p.multitrack) _visualBeat(),
-                _Tabs(multitrack: p.multitrack),
-                Expanded(
-                  // En «En vivo» (la última) el dedo mueve volúmenes: no cambia de pestaña.
-                  child: Builder(
-                    builder: (context) {
-                      final tabs = DefaultTabController.of(context);
-                      return ListenableBuilder(
-                        listenable: tabs,
-                        builder: (context, _) => TabBarView(
-                          physics: tabs.index == tabs.length - 1
-                              ? const NeverScrollableScrollPhysics()
-                              : null,
+                  padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+                  child: Row(
+                    children: [
+                      BackButton(
+                        onPressed: () {
+                          if (!_allow(ServiceAction.exitSong)) return;
+                          Navigator.of(context).maybePop();
+                        },
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (p.multitrack) _trackList() else _mixTab(),
-                            if (!p.multitrack) ...[
-                              _lyricsTab(),
-                              _chordsTab(),
-                              _diagramsTab(),
-                            ],
-                            _liveTab(),
+                            Semantics(
+                              header: true,
+                              child: Text(
+                                widget.title,
+                                style: t.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                maxLines: 2,
+                              ),
+                            ),
+                            if (_songFacts.isNotEmpty)
+                              Text(
+                                _songFacts,
+                                style: t.bodySmall?.copyWith(
+                                  color: Palette.muted,
+                                  fontFeatures: Palette.tabular,
+                                ),
+                              ),
                           ],
                         ),
-                      );
-                    },
+                      ),
+                      if (p != null)
+                        ValueListenableBuilder(
+                          valueListenable: Export.busy,
+                          builder: (context, busy, _) => IconButton(
+                            tooltip: busy
+                                ? tr('Exportando', 'Exporting', '내보내는 중')
+                                : tr('Exportar', 'Export', '내보내기'),
+                            onPressed: busy
+                                ? null
+                                : () => _sheet(context, _exportSheet),
+                            icon: busy
+                                ? const SizedBox.square(
+                                    dimension: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.file_download_outlined),
+                          ),
+                        ),
+                      if (p != null && !p.multitrack)
+                        IconButton(
+                          tooltip: tr(
+                            'Opciones de letra y acordes',
+                            'Lyrics and chord options',
+                            '가사·코드 옵션',
+                          ),
+                          onPressed: () => _sheet(context, _optionsSheet),
+                          icon: const Icon(Icons.tune_rounded),
+                        ),
+                    ],
                   ),
                 ),
-                _transport(context, p),
+                if (p == null)
+                  Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(
+                      tr(
+                        'No se pudieron abrir las pistas: ${_error ?? ''}',
+                        'Couldn\'t open the stems: ${_error ?? ''}',
+                        '트랙을 열지 못했어요: ${_error ?? ''}',
+                      ),
+                      style: TextStyle(color: Palette.danger),
+                    ),
+                  )
+                else ...[
+                  if (_visualOn && _beats != null && !p.multitrack)
+                    _visualBeat(),
+                  _Tabs(multitrack: p.multitrack),
+                  Expanded(
+                    // En «En vivo» (la última) el dedo mueve volúmenes: no cambia de pestaña.
+                    child: Builder(
+                      builder: (context) {
+                        final tabs = DefaultTabController.of(context);
+                        return ListenableBuilder(
+                          listenable: tabs,
+                          builder: (context, _) => TabBarView(
+                            physics: tabs.index == tabs.length - 1
+                                ? const NeverScrollableScrollPhysics()
+                                : null,
+                            children: [
+                              if (p.multitrack) _trackList() else _mixTab(),
+                              if (!p.multitrack) ...[
+                                _lyricsTab(),
+                                _chordsTab(),
+                                _diagramsTab(),
+                              ],
+                              _liveTab(),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  _transport(context, p),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -1218,6 +1533,37 @@ class _MixerScreenState extends State<MixerScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       children: [
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                key: const ValueKey('stage-mode-enter'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(44, 48),
+                  textStyle: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                onPressed: _openStageMode,
+                icon: const Icon(Icons.slideshow_rounded, size: 22),
+                label: Text(
+                  tr('Modo escenario', 'Stage Mode', '무대 모드'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ServiceLockButton(
+              key: const ValueKey('mixer-lock'),
+              locked: _lock.locked,
+              onLock: _lockService,
+              onUnlockRequested: _confirmUnlock,
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
         _sectionBar(),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
