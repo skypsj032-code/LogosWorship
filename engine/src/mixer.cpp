@@ -454,7 +454,7 @@ void Mixer::setPadKey(int key) {
 
 void Mixer::setPadTone(float tone01) {
 #ifdef OPENSTEMS_ENABLE_WORSHIP_PAD
-  if (pad_) pad_->setParams(tone01, pad_->tone(), pad_->motion(), pad_->volume());
+  if (pad_) pad_->setParams(tone01, pad_->motion(), pad_->volume());
 #else
   (void)tone01;
 #endif
