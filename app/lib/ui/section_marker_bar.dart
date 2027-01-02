@@ -3,12 +3,14 @@
 // 곡을 재생하다 섹션이 시작되는 순간 버튼을 한 번 누르면 지금 위치에 마커가 찍히고,
 // 목록에서 마커를 누르면 그 시각으로 이동한다. 이름 바꾸기·삭제·되돌리기도 여기서 한다.
 // 상태(마커 책)는 화면이 들고, 이 위젯은 보여 주고 알리기만 한다.
+// Material 3: surfaceContainerLow 카드, 48 dp 터치 영역, 지금 마커는 primaryContainer 톤.
 import '../i18n.dart';
 
 import 'package:flutter/material.dart';
 
 import '../engine/section_markers.dart';
 import 'palette.dart';
+import 'theme.dart';
 
 class SectionMarkerBar extends StatelessWidget {
   const SectionMarkerBar({
@@ -54,78 +56,104 @@ class SectionMarkerBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final small = t.bodySmall?.copyWith(color: Palette.muted);
+    final cs = Theme.of(context).colorScheme;
+    final small = t.bodySmall?.copyWith(
+      color: cs.onSurfaceVariant,
+      fontFeatures: Palette.tabular,
+    );
     final markers = book.markers;
     final pos = position;
     final now = pos == null ? -1 : book.playingIndex(pos.inMicroseconds / 1e6);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+      child: Material(
+        key: const ValueKey('section-card'),
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(Radii.lg),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Spacing.md,
+            10,
+            Spacing.sm + Spacing.xs,
+            12,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Icon(Icons.bookmark_rounded, size: 18, color: Palette.muted),
-              const SizedBox(width: 6),
-              Text(
-                tr('Marcas de sección', 'Section marks', '섹션 마커'),
-                style: t.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+              Row(
+                children: [
+                  Icon(Icons.bookmark_rounded, size: 20, color: cs.primary),
+                  const SizedBox(width: Spacing.sm),
+                  Text(
+                    tr('Marcas de sección', 'Section marks', '섹션 마커'),
+                    style: t.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  const SizedBox(width: Spacing.sm),
+                  Expanded(
+                    child: Text(
+                      status ?? _statusText,
+                      style: small,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  TextButton.icon(
+                    key: const ValueKey('section-undo'),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(
+                        Sizes.minTouchTarget,
+                        Sizes.minTouchTarget,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      visualDensity: VisualDensity.standard,
+                      foregroundColor: cs.primary,
+                      disabledForegroundColor: cs.onSurface.withValues(
+                        alpha: 0.38,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(Radii.sm),
+                      ),
+                    ),
+                    onPressed: enabled ? onUndo : null,
+                    icon: const Icon(Icons.undo_rounded, size: 18),
+                    label: Text(tr('Deshacer', 'Undo', '되돌리기')),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  status ?? _statusText,
-                  style: small,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+              const SizedBox(height: Spacing.xs),
+              _typeRow(cs),
+              if (markers.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: Spacing.sm),
+                  child: Text(
+                    tr(
+                      'Toca un botón justo cuando empieza cada sección; queda guardada',
+                      'Tap a button the moment a section starts; it is saved',
+                      '섹션이 시작되는 순간 버튼을 한 번 누르면 저장돼요',
+                    ),
+                    style: small,
+                  ),
+                )
+              else
+                SizedBox(
+                  height: 64,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.only(top: Spacing.sm),
+                    itemCount: markers.length,
+                    separatorBuilder: (_, _) =>
+                        const SizedBox(width: Spacing.sm),
+                    itemBuilder: (context, i) =>
+                        _markerChip(context, markers[i], i == now),
+                  ),
                 ),
-              ),
-              TextButton.icon(
-                key: const ValueKey('section-undo'),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(44, 44),
-                  visualDensity: VisualDensity.compact,
-                ),
-                onPressed: enabled ? onUndo : null,
-                icon: const Icon(Icons.undo_rounded, size: 18),
-                label: Text(tr('Deshacer', 'Undo', '되돌리기')),
-              ),
             ],
           ),
-          Row(
-            children: [
-              for (final (i, type) in SectionType.values.indexed) ...[
-                if (i > 0) const SizedBox(width: 4),
-                Expanded(child: _typeButton(type)),
-              ],
-            ],
-          ),
-          if (markers.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                tr(
-                  'Toca un botón justo cuando empieza cada sección; queda guardada',
-                  'Tap a button the moment a section starts; it is saved',
-                  '섹션이 시작되는 순간 버튼을 한 번 누르면 저장돼요',
-                ),
-                style: small,
-              ),
-            )
-          else
-            SizedBox(
-              height: 56,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.only(top: 6),
-                itemCount: markers.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 6),
-                itemBuilder: (context, i) =>
-                    _markerChip(context, markers[i], i == now),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -142,17 +170,57 @@ class SectionMarkerBar extends StatelessWidget {
           '박자 없이 누른 시각 그대로',
         );
 
+  /// 섹션 버튼 6개. 보통은 한 줄에 균등 배치하고, 아주 좁으면(6×48dp가 안 되면)
+  /// 가로 스크롤로 바꿔 터치 영역 48 dp와 오버플로 없음 둘 다 지킨다.
+  Widget _typeRow(ColorScheme cs) {
+    const gap = Spacing.xs;
+    final need =
+        Sizes.minTouchTarget * SectionType.values.length +
+        gap * (SectionType.values.length - 1);
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth >= need) {
+          return Row(
+            children: [
+              for (final (i, type) in SectionType.values.indexed) ...[
+                if (i > 0) const SizedBox(width: gap),
+                Expanded(child: _typeButton(type, cs)),
+              ],
+            ],
+          );
+        }
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final (i, type) in SectionType.values.indexed) ...[
+                if (i > 0) const SizedBox(width: gap),
+                SizedBox(
+                  width: Sizes.minTouchTarget,
+                  child: _typeButton(type, cs),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   /// 지금 위치에 섹션 하나를 찍는 버튼. 손가락 하나로 누르기 좋게 한 줄에 6개.
-  Widget _typeButton(SectionType type) => OutlinedButton(
+  Widget _typeButton(SectionType type, ColorScheme cs) => OutlinedButton(
     key: ValueKey('section-add-${type.id}'),
     style: OutlinedButton.styleFrom(
-      minimumSize: const Size(44, 44),
+      minimumSize: const Size(Sizes.minTouchTarget, Sizes.minTouchTarget),
       padding: const EdgeInsets.symmetric(horizontal: 2),
-      visualDensity: VisualDensity.compact,
-      foregroundColor: Palette.text,
-      backgroundColor: Palette.surface,
-      side: BorderSide(color: Palette.line),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      visualDensity: VisualDensity.standard,
+      foregroundColor: cs.onSurface,
+      disabledForegroundColor: cs.onSurface.withValues(alpha: 0.38),
+      backgroundColor: cs.surfaceContainerHigh,
+      side: BorderSide(color: cs.outlineVariant),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Radii.sm),
+      ),
     ),
     onPressed: enabled ? () => onAdd(type) : null,
     child: FittedBox(
@@ -160,32 +228,31 @@ class SectionMarkerBar extends StatelessWidget {
       child: Text(
         type.label,
         maxLines: 1,
-        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
       ),
     ),
   );
 
   /// 저장된 마커 하나: 이름·시각·스냅 여부. 누르면 그 시각으로 가고, 옆의 아이콘으로
-  /// 이름을 바꾸거나 지운다.
+  /// 이름을 바꾸거나 지운다. 지금 구간은 primaryContainer / onPrimaryContainer 톤.
   Widget _markerChip(BuildContext context, SectionMarker m, bool current) {
     final t = Theme.of(context).textTheme;
-    final fg = current ? Palette.onFill : Palette.text;
-    final meta = current
-        ? Palette.onFill.withValues(alpha: 0.75)
-        : Palette.muted;
+    final cs = Theme.of(context).colorScheme;
+    final bg = current ? cs.primaryContainer : cs.surfaceContainerHigh;
+    final fg = current ? cs.onPrimaryContainer : cs.onSurface;
+    final meta = current ? cs.onPrimaryContainer : cs.onSurfaceVariant;
     final when = fmtTime(Duration(microseconds: (m.startSec * 1e6).round()));
     return Material(
-      color: current ? Palette.text : Palette.surface,
+      color: bg,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: current ? Palette.text : Palette.line),
+        borderRadius: BorderRadius.circular(Radii.md),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: ValueKey('section-chip-${m.id}'),
         onTap: () => onSeek(m),
         child: Padding(
-          padding: const EdgeInsets.only(left: 10),
+          padding: const EdgeInsets.only(left: 12),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -197,7 +264,7 @@ class SectionMarkerBar extends StatelessWidget {
                     m.label,
                     style: t.bodyMedium?.copyWith(
                       color: fg,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
                   Text(
@@ -205,6 +272,7 @@ class SectionMarkerBar extends StatelessWidget {
                     style: t.labelSmall?.copyWith(
                       color: meta,
                       fontFeatures: Palette.tabular,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
@@ -212,11 +280,11 @@ class SectionMarkerBar extends StatelessWidget {
               IconButton(
                 key: ValueKey('section-rename-${m.id}'),
                 tooltip: tr('Renombrar', 'Rename', '이름 바꾸기'),
-                icon: const Icon(Icons.edit_outlined, size: 18),
+                icon: const Icon(Icons.edit_outlined, size: 20),
                 color: fg,
                 constraints: const BoxConstraints.tightFor(
-                  width: 40,
-                  height: 48,
+                  width: Sizes.minTouchTarget,
+                  height: Sizes.minTouchTarget,
                 ),
                 padding: EdgeInsets.zero,
                 onPressed: enabled ? () => _rename(context, m) : null,
@@ -224,11 +292,11 @@ class SectionMarkerBar extends StatelessWidget {
               IconButton(
                 key: ValueKey('section-delete-${m.id}'),
                 tooltip: tr('Borrar marca', 'Delete mark', '마커 삭제'),
-                icon: const Icon(Icons.close_rounded, size: 18),
-                color: current ? Palette.onFill : Palette.danger,
+                icon: const Icon(Icons.close_rounded, size: 20),
+                color: current ? cs.onPrimaryContainer : cs.error,
                 constraints: const BoxConstraints.tightFor(
-                  width: 40,
-                  height: 48,
+                  width: Sizes.minTouchTarget,
+                  height: Sizes.minTouchTarget,
                 ),
                 padding: EdgeInsets.zero,
                 onPressed: enabled ? () => onDelete(m) : null,

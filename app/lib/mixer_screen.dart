@@ -26,6 +26,7 @@ import 'ui/chord_diagram.dart';
 import 'ui/palette.dart';
 import 'ui/section_marker_bar.dart';
 import 'ui/service_lock_button.dart';
+import 'ui/theme.dart';
 import 'ui/worship_pad_bar.dart';
 import 'worship_presets.dart';
 
@@ -90,7 +91,10 @@ Widget _resetButton(
       '$name: back to $pct %',
       '$name: $pct %로 되돌리기',
     ),
-    constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+    constraints: const BoxConstraints.tightFor(
+      width: Sizes.minTouchTarget,
+      height: Sizes.minTouchTarget,
+    ),
     padding: EdgeInsets.zero,
     iconSize: 22,
     icon: const Icon(Icons.refresh),
@@ -743,10 +747,16 @@ class _MixerScreenState extends State<MixerScreen> {
   }
 
   /// Un toque para cambiar la formación del acompañamiento (MR).
+  /// Cuatro presets en tarjeta M3 (surfaceContainerLow), en cuadrícula 2×2 de chips
+  /// de 48 dp: el elegido se rellena con primaryContainer y marca de verificación.
   Widget _presetBar() {
     final stems = _player?.stems ?? const <Stem>[];
-    final small = Theme.of(context).textTheme.bodySmall
-        ?.copyWith(color: Palette.muted);
+    final cs = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+    final small = t.bodySmall?.copyWith(
+      color: cs.onSurfaceVariant,
+      fontFeatures: Palette.tabular,
+    );
     final plans = {
       for (final p in WorshipPreset.values) p: buildPresetPlan(p, stems),
     };
@@ -768,37 +778,111 @@ class _MixerScreenState extends State<MixerScreen> {
             '한 번 눌러 반주 구성을 바꿔요',
           )
         : _presetAbout(active.first);
+    final presets = WorshipPreset.values;
+    Widget chip(WorshipPreset p) {
+      final enabled = plans[p] != null;
+      final selected = active.contains(p);
+      final label = _presetLabel(p);
+      return Expanded(
+        child: Tooltip(
+          message: plans[p] == null ? _presetOff(p) : _presetAbout(p),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minWidth: Sizes.minTouchTarget,
+              minHeight: Sizes.minTouchTarget,
+            ),
+            child: ChoiceChip(
+              key: ValueKey('preset-${p.name}'),
+              visualDensity: VisualDensity.standard,
+              materialTapTargetSize: MaterialTapTargetSize.padded,
+              showCheckmark: true,
+              checkmarkColor: cs.onPrimaryContainer,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+              labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+              side: BorderSide(
+                color: selected ? cs.primary : cs.outlineVariant,
+              ),
+              backgroundColor: cs.surfaceContainerHigh,
+              disabledColor: cs.surfaceContainer,
+              selectedColor: cs.primaryContainer,
+              labelStyle: TextStyle(
+                fontSize: 14,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: !enabled
+                    ? cs.onSurface.withValues(alpha: 0.38)
+                    : selected
+                    ? cs.onPrimaryContainer
+                    : cs.onSurface,
+              ),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(label, maxLines: 1),
+              ),
+              selected: selected,
+              onSelected: enabled ? (_) => _applyPreset(p) : null,
+            ),
+          ),
+        ),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
+      child: Material(
+        key: const ValueKey('preset-card'),
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(Radii.lg),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Spacing.md,
+            12,
+            Spacing.sm + Spacing.xs,
+            12,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final p in WorshipPreset.values)
-                Tooltip(
-                  message: plans[p] == null ? _presetOff(p) : _presetAbout(p),
-                  child: ChoiceChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(_presetLabel(p)),
-                    selected: active.contains(p),
-                    onSelected: plans[p] == null
-                        ? null
-                        : (_) => _applyPreset(p),
+              Row(
+                children: [
+                  Icon(Icons.tune_rounded, size: 20, color: cs.primary),
+                  const SizedBox(width: Spacing.sm),
+                  Text(
+                    tr('Acompañamiento', 'Backing', '반주 구성'),
+                    style: t.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      color: cs.onSurface,
+                    ),
                   ),
+                ],
+              ),
+              const SizedBox(height: Spacing.sm),
+              for (var i = 0; i < presets.length; i += 2) ...[
+                if (i > 0) const SizedBox(height: Spacing.sm),
+                Row(
+                  children: [
+                    chip(presets[i]),
+                    if (i + 1 < presets.length) ...[
+                      const SizedBox(width: Spacing.sm),
+                      chip(presets[i + 1]),
+                    ] else
+                      const Spacer(),
+                  ],
                 ),
+              ],
+              const SizedBox(height: Spacing.sm),
+              Padding(
+                padding: const EdgeInsets.only(right: Spacing.xs),
+                child: Text(
+                  caption,
+                  style: small,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
-          const SizedBox(height: 4),
-          Text(
-            caption,
-            style: small,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1539,7 +1623,10 @@ class _MixerScreenState extends State<MixerScreen> {
               child: FilledButton.icon(
                 key: const ValueKey('stage-mode-enter'),
                 style: FilledButton.styleFrom(
-                  minimumSize: const Size(44, 48),
+                  minimumSize: const Size(
+                    Sizes.minTouchTarget,
+                    Sizes.minTouchTarget,
+                  ),
                   textStyle: const TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
@@ -2795,7 +2882,10 @@ class _MixerScreenState extends State<MixerScreen> {
                 tooltip: tr('Atrás 5 segundos', 'Back 5 seconds', '5초 뒤로'),
                 iconSize: 26,
                 style: IconButton.styleFrom(
-                  minimumSize: const Size(44, 44),
+                  minimumSize: const Size(
+                    Sizes.minTouchTarget,
+                    Sizes.minTouchTarget,
+                  ),
                   side: BorderSide(color: Palette.line),
                 ),
                 onPressed: () => _skip(-5),
@@ -2826,7 +2916,10 @@ class _MixerScreenState extends State<MixerScreen> {
                 ),
                 iconSize: 26,
                 style: IconButton.styleFrom(
-                  minimumSize: const Size(44, 44),
+                  minimumSize: const Size(
+                    Sizes.minTouchTarget,
+                    Sizes.minTouchTarget,
+                  ),
                   side: BorderSide(color: Palette.line),
                 ),
                 onPressed: () => _skip(5),
@@ -3455,34 +3548,44 @@ class _Tabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 12),
-      padding: const EdgeInsets.all(4),
+      padding: const EdgeInsets.all(Spacing.xs),
       decoration: BoxDecoration(
-        color: Palette.surface,
-        borderRadius: BorderRadius.circular(14),
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(Radii.md),
       ),
       child: TabBar(
         dividerHeight: 0,
         indicatorSize: TabBarIndicatorSize.tab,
         indicator: BoxDecoration(
-          color: Palette.text,
-          borderRadius: BorderRadius.circular(10),
+          color: cs.primary,
+          borderRadius: BorderRadius.circular(Radii.sm),
         ),
-        labelColor: Palette.onFill,
-        unselectedLabelColor: Palette.muted,
-        labelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+        labelColor: cs.onPrimary,
+        unselectedLabelColor: cs.onSurfaceVariant,
+        labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
         unselectedLabelStyle: const TextStyle(fontSize: 12),
         labelPadding: EdgeInsets.zero,
-        splashBorderRadius: BorderRadius.circular(10),
+        splashBorderRadius: BorderRadius.circular(Radii.sm),
         tabs: [
-          Tab(height: 40, text: tr('Mezcla', 'Mix', '믹스')),
+          Tab(height: Sizes.minTouchTarget, text: tr('Mezcla', 'Mix', '믹스')),
           if (!multitrack) ...[
-            Tab(height: 40, text: tr('Letra', 'Lyrics', '가사')),
-            Tab(height: 40, text: tr('Acordes', 'Chords', '코드')),
-            Tab(height: 40, text: tr('Diagramas', 'Diagrams', '다이어그램')),
+            Tab(
+              height: Sizes.minTouchTarget,
+              text: tr('Letra', 'Lyrics', '가사'),
+            ),
+            Tab(
+              height: Sizes.minTouchTarget,
+              text: tr('Acordes', 'Chords', '코드'),
+            ),
+            Tab(
+              height: Sizes.minTouchTarget,
+              text: tr('Diagramas', 'Diagrams', '다이어그램'),
+            ),
           ],
-          Tab(height: 40, text: tr('En vivo', 'Live', '라이브')),
+          Tab(height: Sizes.minTouchTarget, text: tr('En vivo', 'Live', '라이브')),
         ],
       ),
     );
@@ -3758,12 +3861,12 @@ class _ColumnButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 32 dp visibles dentro de 44 dp táctiles.
+    // 32 dp visibles dentro de 48 dp táctiles.
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.symmetric(vertical: 8),
         child: Material(
           color: on ? onColor : Palette.bg.withValues(alpha: 0.72),
           borderRadius: BorderRadius.circular(8),
@@ -3990,13 +4093,13 @@ class _StemPill extends StatelessWidget {
         '탭하면 음소거/해제, 길게 누르면 솔로',
       ),
       excludeSemantics: true,
-      // 32 dp visibles dentro de 38 dp táctiles: las dos filas van juntas.
+      // 32 dp visibles dentro de 48 dp táctiles: las dos filas van juntas.
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         onLongPress: onSolo,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
+          padding: const EdgeInsets.symmetric(vertical: 8),
           child: Material(
             color: Palette.surface,
             shape: StadiumBorder(
@@ -4145,7 +4248,9 @@ class _Tool extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             onTap: onTap,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 44),
+              constraints: const BoxConstraints(
+                minHeight: Sizes.minTouchTarget,
+              ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
                 child: Column(
