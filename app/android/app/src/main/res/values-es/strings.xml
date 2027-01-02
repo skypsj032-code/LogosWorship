@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LogosWorship</string>
+    <string name="bg_channel_progress">Progreso de tareas</string>
+    <string name="bg_channel_playback">Reproducción en segundo plano</string>
+    <string name="bg_channel_done">Tareas terminadas</string>
+</resources>

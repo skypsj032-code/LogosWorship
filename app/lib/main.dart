@@ -11,14 +11,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter/services.dart';
 
+import 'engine/background_service.dart';
+import 'engine/double_back_exit.dart';
 import 'engine/song_import.dart';
 import 'engine/separation_job.dart';
 import 'engine/stem_player.dart';
+import 'engine/track_kind.dart';
 import 'licenses.dart';
 import 'mixer_screen.dart';
 import 'models_screen.dart';
 import 'settings_screen.dart';
 import 'ui/palette.dart';
+import 'ui/track_kind_badge.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -261,6 +265,24 @@ class Song {
   final Directory dir;
   final String name;
 
+  /// Tipo MR/AR: el guardado en song.json o, si no hay, la sugerencia del nombre
+  /// (y de si la voz está silenciada en la mezcla guardada).
+  late final TrackKind _savedKind = TrackKindStore.load(
+    dir.path,
+    name: name,
+    vocalsMuted: TrackKindStore.vocalsMutedInMix(dir.path),
+  );
+  TrackKind? _kindOverride;
+
+  /// Tipo actual (incluye un cambio hecho en esta pantalla).
+  TrackKind get kind => _kindOverride ?? _savedKind;
+
+  bool setKind(TrackKind kind) {
+    final ok = TrackKindStore.save(dir.path, kind);
+    if (ok) _kindOverride = kind;
+    return ok;
+  }
+
   /// Cuándo se separó: la fecha de drums.wav, que no cambia al abrir la canción. (La de la
   /// carpeta sí cambia cada vez que se guarda acordes, pulsos o letra, y reordenaba la lista.)
   late final DateTime modified = _separatedAt();
@@ -305,7 +327,10 @@ Future<void> _convert(String src, String dst) =>
     Isolate.run(() => toStemWav(src, dst));
 
 class LibraryScreen extends StatefulWidget {
-  const LibraryScreen({super.key});
+  const LibraryScreen({super.key, @visibleForTesting this.debugBusy = false});
+
+  /// Solo para pruebas de widgets: simula que hay un trabajo en curso (sin motor nativo).
+  final bool debugBusy;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -328,7 +353,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
   JobState? _state;
   final _clock = Stopwatch();
 
+  // Notificación de progreso (servicio en primer plano) y salida con dos «atrás».
+  final _bg = BackgroundJobController();
+  final _backExit = DoubleBackExit();
+
   bool get _running => _state?.running ?? false;
+
+  bool get _busy => widget.debugBusy || _running || _importing;
 
   @override
   void initState() {
@@ -338,7 +369,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   @override
   void dispose() {
+    _backExit.reset();
     _job?.dispose();
+    _bg.dispose();
     super.dispose();
   }
 
@@ -444,8 +477,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     setState(() => _songs = songs);
   }
 
-  void _openPlayer(String dir) {
-    Navigator.of(context).push(
+  Future<void> _openPlayer(String dir) async {
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => MixerScreen(
           title: dir.split('/').last,
@@ -455,6 +488,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
       ),
     );
+    // En el mezclador se pudo cambiar el tipo MR/AR: se refresca la insignia.
+    if (mounted) _scanSongs();
   }
 
   Future<void> _openSettings() async {
@@ -513,6 +548,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Future<void> _openFolder() async {
     final info = _info!;
     final temp = Directory('${info.filesDir}/importando');
+    var started = false;
     setState(() => _importing = true);
     try {
       final picked = await _platform.invokeMapMethod<String, Object?>(
@@ -601,13 +637,49 @@ class _LibraryScreenState extends State<LibraryScreen> {
         else
           for (final e in songs[title]!.entries) e.key.name: e.value,
       };
+      // Los datos solo valen si la carpeta es de una única canción. Se copian antes de
+      // preguntar el tipo MR/AR: así la sugerencia puede mirar si la voz está silenciada.
+      if (multi || songs.length == 1) {
+        for (final f
+            in multi ? const {'mix.json', 'sections.json'} : songDataFiles) {
+          if (!files.containsKey(f)) continue;
+          await _platform.invokeMethod<void>('copyFromUri', {
+            'uri': files[f],
+            'path': '${temp.path}/$f',
+          });
+        }
+      }
+      if (!mounted) return;
+      // El usuario elige MR o AR (con la sugerencia ya marcada) antes de empezar.
+      final guess = guessTrackKind(
+        title,
+        vocalsMuted: TrackKindStore.vocalsMutedInMix(temp.path),
+      );
+      final kind = await showTrackKindSheet(
+        context,
+        name: title,
+        initial: guess.kind == TrackKind.ar ? TrackKind.ar : TrackKind.mr,
+        guess: guess,
+        confirmLabel: tr('Abrir esta canción', 'Open this song', '이 곡 열기'),
+      );
+      if (kind == null || !mounted) return;
+      started = true;
+      await _bg.startTask(
+        title: title,
+        text: tr(
+          'Preparando las pistas… 0 de ${wanted.length}',
+          'Preparing the tracks… 0 of ${wanted.length}',
+          '트랙 준비 중… 0/${wanted.length}',
+        ),
+        percent: 0,
+      );
       var done = 0;
       for (final e in wanted.entries) {
         _message(
           tr(
-            'Preparando las pistas… ${++done} de ${wanted.length}',
-            'Preparing the tracks… $done of ${wanted.length}',
-            '트랙 준비 중… ${++done}/${wanted.length}',
+            'Preparando las pistas… ${done + 1} de ${wanted.length}',
+            'Preparing the tracks… ${done + 1} of ${wanted.length}',
+            '트랙 준비 중… ${done + 1}/${wanted.length}',
           ),
         );
         final free = await _platform.invokeMethod<int>('freeSpace') ?? 0;
@@ -626,22 +698,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
           'path': source,
         });
         await _convert(source, '${temp.path}/${e.key}.wav');
-      }
-      // Los datos solo valen si la carpeta es de una única canción.
-      if (multi || songs.length == 1) {
-        for (final f
-            in multi ? const {'mix.json', 'sections.json'} : songDataFiles) {
-          if (!files.containsKey(f)) continue;
-          await _platform.invokeMethod<void>('copyFromUri', {
-            'uri': files[f],
-            'path': '${temp.path}/$f',
-          });
-        }
+        done++;
+        _bg.updateTask(
+          text: tr(
+            'Preparando las pistas… $done de ${wanted.length}',
+            'Preparing the tracks… $done of ${wanted.length}',
+            '트랙 준비 중… $done/${wanted.length}',
+          ),
+          percent: done * 100 ~/ wanted.length,
+        );
       }
       if (multi) {
         File('${temp.path}/tracks.json')
             .writeAsStringSync(jsonEncode([for (final t in tracks) t.label]));
       }
+      // El tipo elegido manda sobre cualquier song.json que trajera la carpeta.
+      TrackKindStore.save(temp.path, kind);
       StemPlayer.open(temp.path).dispose(); // formato que no vale: StateError
       final root = '${info.filesDir}/stems';
       Directory(root).createSync(recursive: true);
@@ -651,15 +723,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
         dir = '$root/$base ($n)';
       }
       temp.renameSync(dir);
+      _bg.finishTask(
+        text: tr(
+          'Lista · ${wanted.length} pistas',
+          'Ready · ${wanted.length} tracks',
+          '완료 · 트랙 ${wanted.length}개',
+        ),
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
       _scanSongs();
       _openPlayer(dir);
     } on PlatformException catch (e) {
+      if (started) _bg.failTask(text: _openError(e.message));
       if (mounted) _message(_openError(e.message));
     } on FileSystemException catch (e) {
+      if (started) _bg.failTask(text: _openError(e.message));
       if (mounted) _message(_openError(e.message));
     } on StateError catch (e) {
+      if (started) _bg.failTask(text: _openError(e.message));
       if (mounted) _message(_openError(e.message));
     } finally {
       if (temp.existsSync()) temp.deleteSync(recursive: true);
@@ -785,8 +867,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final base = name.contains('.')
         ? name.substring(0, name.lastIndexOf('.'))
         : name;
+    if (!mounted) return;
+    // El archivo lo trae el usuario: con el nombre se sugiere MR o AR y él lo confirma
+    // (o lo cambia) en un toque antes de empezar.
+    final guess = guessTrackKind(base);
+    final kind = await showTrackKindSheet(
+      context,
+      name: name,
+      initial: guess.kind == TrackKind.ar ? TrackKind.ar : TrackKind.mr,
+      guess: guess,
+      confirmLabel: tr(
+        'Separar esta canción',
+        'Separate this song',
+        '이 파일로 반주 만들기',
+      ),
+    );
+    if (kind == null || !mounted) return;
     final outDir = '${info.filesDir}/stems/${songFolderName(base)}';
     Directory(outDir).createSync(recursive: true);
+    // Si se corta a medias, al volver a empezar se sobrescribe con la nueva elección.
+    TrackKindStore.save(outDir, kind);
 
     _job?.dispose();
     final job = SeparationJob.start(
@@ -820,6 +920,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _jobQuality = q;
       _state = job.state;
     });
+    // Notificación de progreso (servicio en primer plano): sigue con la pantalla
+    // apagada o en otra app, y trae botón «Cancelar».
+    _bg.trackSeparation(
+      states: job.states,
+      initial: job.state,
+      song: name,
+      onCancel: () => job.cancel(),
+    );
     job.states.listen((s) {
       if (!s.running) {
         _clock.stop();
@@ -890,6 +998,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 onTap: () => Navigator.pop(context, 'complete'),
               ),
             ListTile(
+              key: const ValueKey('song-kind-action'),
+              leading: TrackKindBadge(kind: song.kind),
+              title: Text(tr('Tipo de pista', 'Track type', '유형 바꾸기 (MR/AR)')),
+              subtitle: Text(song.kind.label),
+              onTap: () => Navigator.pop(context, 'kind'),
+            ),
+            ListTile(
               leading: Icon(Icons.delete_outline, color: Palette.danger),
               title: Text(
                 tr('Borrar canción', 'Delete song', '반주 삭제'),
@@ -905,6 +1020,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (!mounted) return;
     if (action == 'delete') await _confirmDelete(song);
     if (action == 'complete' && !_running) await _makeComplete(song);
+    if (action == 'kind') await _changeKind(song);
+  }
+
+  /// Cambia el tipo MR/AR de una canción ya guardada y lo deja en song.json.
+  Future<void> _changeKind(Song song) async {
+    final guess = guessTrackKind(
+      song.name,
+      vocalsMuted: TrackKindStore.vocalsMutedInMix(song.dir.path),
+    );
+    final kind = await showTrackKindSheet(
+      context,
+      name: song.name,
+      initial: song.kind == TrackKind.ar ? TrackKind.ar : TrackKind.mr,
+      guess: guess,
+      confirmLabel: tr('Guardar', 'Save', '저장'),
+    );
+    if (kind == null || !mounted) return;
+    song.setKind(kind);
+    setState(() {});
   }
 
   Future<void> _confirmDelete(Song song) async {
@@ -952,84 +1086,157 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _scanSongs();
   }
 
+  /// «Atrás» de Android en la pantalla raíz: el primer toque solo avisa; el segundo,
+  /// dentro de 2 s, sale de la app ([doubleBackWindow]).
+  void _handleBack() {
+    final busy = _busy;
+    final exit = _backExit.press(
+      onArmed: () {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              duration: doubleBackWindow,
+              content: Text(
+                backExitHint(busy: busy),
+                key: const ValueKey('back-exit-hint'),
+              ),
+            ),
+          );
+      },
+      onDisarm: () {
+        if (mounted) ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      },
+    );
+    if (exit) _exitApp();
+  }
+
+  /// Sale de la app. Si hay una separación en curso se cancela y se limpia lo que quedó
+  /// a medias (lo mismo que hace [_checkInterrupted] si la app se cerró sola).
+  Future<void> _exitApp() async {
+    _backExit.reset();
+    if (_running) {
+      final job = _job;
+      final dir = _outDir;
+      final refineOnly = job?.state.refineOnly ?? false;
+      job?.cancel();
+      try {
+        if (_marker.existsSync()) _marker.deleteSync();
+        if (!refineOnly && dir != null) {
+          final d = Directory(dir);
+          if (d.existsSync() && isSongFolder(dir, _info!.filesDir)) {
+            d.deleteSync(recursive: true);
+          }
+        }
+      } on FileSystemException {
+        // Sin poder limpiar ahora, la marca lo deja para la próxima vez.
+        try {
+          _marker.writeAsStringSync(
+            '${refineOnly ? 'refinar' : 'separar'}\n$dir',
+          );
+        } on Object {
+          // La carpeta incompleta no aparece en la lista.
+        }
+      }
+      await _bg.dismiss();
+    } else if (_importing) {
+      final temp = Directory('${_info!.filesDir}/importando');
+      try {
+        if (temp.existsSync()) temp.deleteSync(recursive: true);
+      } on FileSystemException {
+        // Se limpia en la próxima importación.
+      }
+    }
+    await SystemNavigator.pop();
+  }
+
   @override
   Widget build(BuildContext context) {
     final info = _info;
     final text = Theme.of(context).textTheme;
-    final canSeparate = info != null && _available.isNotEmpty && !_running;
-    return Scaffold(
-      floatingActionButton: canSeparate
-          ? FloatingActionButton.extended(
-              onPressed: _separateSheet,
-              backgroundColor: Palette.text,
-              foregroundColor: Palette.onFill,
-              icon: const Icon(Icons.add_rounded),
-              label: Text(
-                tr('Separar canción', 'Separate a song', '반주 트랙 만들기'),
-                style: TextStyle(fontWeight: FontWeight.w600),
-              ),
-            )
-          : null,
-      body: SafeArea(
-        child: info == null
-            ? const Center(child: CircularProgressIndicator())
-            : CustomScrollView(
-                slivers: [
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 8, 0),
-                    sliver: SliverToBoxAdapter(
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Semantics(
-                              header: true,
-                              child: Text(
-                                tr('Canciones', 'Songs', '반주 라이브러리'),
-                                style: text.headlineMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
+    final canSeparate =
+        info != null && _available.isNotEmpty && !_running && !_importing;
+    return PopScope(
+      // La raíz nunca se cierra con un solo «atrás»: hace falta dos veces en 2 s.
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBack();
+      },
+      child: Scaffold(
+        floatingActionButton: canSeparate
+            ? FloatingActionButton.extended(
+                onPressed: _separateSheet,
+                backgroundColor: Palette.text,
+                foregroundColor: Palette.onFill,
+                icon: const Icon(Icons.add_rounded),
+                label: Text(
+                  tr('Separar canción', 'Separate a song', '반주 트랙 만들기'),
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+              )
+            : null,
+        body: SafeArea(
+          child: info == null
+              ? const Center(child: CircularProgressIndicator())
+              : CustomScrollView(
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(20, 16, 8, 0),
+                      sliver: SliverToBoxAdapter(
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Semantics(
+                                header: true,
+                                child: Text(
+                                  tr('Canciones', 'Songs', '반주 라이브러리'),
+                                  style: text.headlineMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          IconButton(
-                            tooltip: tr(
-                              'Abrir canción ya separada',
-                              'Open a separated song',
-                              '나눠 둔 트랙 폴더 열기',
+                            IconButton(
+                              tooltip: tr(
+                                'Abrir canción ya separada',
+                                'Open a separated song',
+                                '나눠 둔 트랙 폴더 열기',
+                              ),
+                              onPressed: _importing ? null : _openFolder,
+                              icon: const Icon(Icons.folder_open_rounded),
                             ),
-                            onPressed: _importing ? null : _openFolder,
-                            icon: const Icon(Icons.folder_open_rounded),
-                          ),
-                          IconButton(
-                            tooltip: tr('Ajustes', 'Settings', '설정'),
-                            onPressed: _openSettings,
-                            icon: const Icon(Icons.settings_outlined),
-                          ),
-                        ],
+                            IconButton(
+                              tooltip: tr('Ajustes', 'Settings', '설정'),
+                              onPressed: _openSettings,
+                              icon: const Icon(Icons.settings_outlined),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  const SliverToBoxAdapter(child: SizedBox(height: 12)),
-                  if (_available.isEmpty)
-                    SliverToBoxAdapter(
-                      child: _MissingModel(onDownload: _openModels),
-                    ),
-                  if (_state != null)
-                    SliverToBoxAdapter(
-                      child: _JobCard(
-                        song: _songName!,
-                        quality: _jobQuality,
-                        state: _state!,
-                        elapsed: _clock.elapsed,
-                        onCancel: _running ? () => _job?.cancel() : null,
-                        onOpen: () => _openPlayer(_outDir!),
-                        onDismiss: () => setState(() => _state = null),
+                    const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                    if (_available.isEmpty)
+                      SliverToBoxAdapter(
+                        child: _MissingModel(onDownload: _openModels),
                       ),
-                    ),
-                  ..._sectionSlivers(text),
-                  const SliverToBoxAdapter(child: SizedBox(height: 96)),
-                ],
-              ),
+                    if (_state != null)
+                      SliverToBoxAdapter(
+                        child: _JobCard(
+                          song: _songName!,
+                          quality: _jobQuality,
+                          state: _state!,
+                          elapsed: _clock.elapsed,
+                          onCancel: _running ? () => _job?.cancel() : null,
+                          onOpen: () => _openPlayer(_outDir!),
+                          onDismiss: () => setState(() => _state = null),
+                        ),
+                      ),
+                    ..._sectionSlivers(text),
+                    const SliverToBoxAdapter(child: SizedBox(height: 96)),
+                  ],
+                ),
+        ),
       ),
     );
   }
@@ -1181,11 +1388,26 @@ class _SongTile extends StatelessWidget {
       contentPadding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
       minVerticalPadding: 8,
       leading: const ExcludeSemantics(child: _StemMark()),
-      title: Text(
-        song.name,
-        maxLines: 2,
-        overflow: TextOverflow.visible,
-        style: const TextStyle(fontWeight: FontWeight.w500),
+      title: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: TrackKindBadge(
+              key: ValueKey('song-kind-${song.name}'),
+              kind: song.kind,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              song.name,
+              maxLines: 2,
+              overflow: TextOverflow.visible,
+              style: const TextStyle(fontWeight: FontWeight.w500),
+            ),
+          ),
+        ],
       ),
       subtitle: Text(
         meta,
