@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -35,6 +36,13 @@ struct os_player {
   // o fade-out en curso). Nunca se toma mu dentro del hilo de audio.
   std::thread pad_idler;
   std::atomic<bool> pad_idling{false};
+  // Generación del pad: cada encendido (os_player_set_pad_enabled con on) la incrementa. El
+  // vigilante de la cola (watch_pad_tail) guarda la suya y no pausa la salida si cambió: si el
+  // pad se vuelve a encender antes de que el vigilante suelte mu, su cola ya no está al final.
+  // Hace falta porque padActive() lee active_, que solo actualiza el hilo de audio, parado
+  // cuando la salida está en pausa: recién encendido el pad, padActive() aún dice false.
+  std::atomic<uint64_t> pad_gen{0};
+  std::atomic<uint64_t> pad_watch_gen{0};  // generación que vigila el pad_idler en curso
   std::atomic<bool> closing{false};
 #endif
 };
@@ -113,13 +121,31 @@ void on_error(AAudioStream*, void* user, aaudio_result_t err) {
 // en un hilo ligero a que el pad calle y entonces pausa la salida. Si la canción vuelve a sonar,
 // no la toca. Llamar solo con p->mix parado.
 void watch_pad_tail(os_player* p) {
-  if (p->pad_idling.exchange(true)) return;  // ya hay uno esperando
-  if (p->pad_idler.joinable()) p->pad_idler.join();  // el anterior ya terminó
-  p->pad_idler = std::thread([p] {
-    while (!p->closing && !p->mix.playing() && p->mix.padActive())
+  const uint64_t gen = p->pad_gen.load();
+  if (p->pad_idling.load()) {
+    // Ya hay un vigilante. Si es de esta misma generación, sigue sirviendo; si es de una
+    // anterior (el pad se encendió otra vez), su bucle lo suelta en <= 20 ms: se espera a que
+    // suelte pad_idling para poner uno nuevo en lugar de perder la vigilancia.
+    if (p->pad_watch_gen.load() == gen) return;
+    for (int i = 0; i < 60 && p->pad_idling.load(); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    if (p->pad_idling.load()) return;
+  }
+  if (p->pad_idling.exchange(true)) return;  // otro lo tomó primero
+  if (p->pad_idler.joinable()) p->pad_idler.join();  // el anterior ya terminó (pad_idling era false)
+  p->pad_watch_gen.store(gen);
+  p->pad_idler = std::thread([p, gen] {
+    // Sale cuando el pad calla, arranca la canción, se cierra, o el pad se volvió a encender
+    // (otra generación: este vigilante ya no vale).
+    while (!p->closing && p->pad_gen.load() == gen && !p->mix.playing() &&
+           p->mix.padActive())
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     std::lock_guard<std::mutex> l(p->mu);
-    if (!p->closing && !p->mix.playing() && p->stream &&
+    // Bajo mu se reafirma todo: entre salir del bucle y tomar mu, el pad pudo volver a
+    // encenderse (generación nueva), arrancar la canción o cerrarse. padActive() se vuelve a
+    // leer aquí porque active_ solo cambia en el hilo de audio.
+    if (!p->closing && p->pad_gen.load() == gen && !p->mix.playing() &&
+        !p->mix.padActive() && p->stream &&
         AAudioStream_getState(p->stream) == AAUDIO_STREAM_STATE_STARTED) {
       AAudioStream_requestPause(p->stream);
     }
@@ -257,9 +283,16 @@ void os_player_set_pad_enabled(os_player* p, int on) {
   if (!p) return;
   p->mix.setPadEnabled(on != 0);
 #ifdef __ANDROID__
+  // Sin el pad compilado (OPENSTEMS_ENABLE_WORSHIP_PAD=OFF, lo de por defecto) setPadEnabled
+  // no hace nada y no hay sonido que sacar: no se enciende un flujo AAudio mudo.
+  if (!Mixer::padSupported()) return;
   // Con la canción parada la salida suele estar en pausa: al encender el pad hay que encender la
   // salida (el Mixer sigue parado; render() solo suma el pad). Al apagarlo, la salida se pausa
   // cuando el fade-out termina.
+  if (on) {
+    // Encender el pad invalida a cualquier vigilante anterior (su generación queda atrás).
+    p->pad_gen.fetch_add(1);
+  }
   if (!p->mix.playing()) {
     if (on) {
       std::lock_guard<std::mutex> l(p->mu);
