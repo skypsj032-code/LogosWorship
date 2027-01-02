@@ -1,9 +1,15 @@
 package io.github.arielwanted.open_stems
 
+import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
@@ -26,17 +32,40 @@ import java.util.concurrent.Executors
  *  - createDocument/copyToUri/deleteDocument: «guardar como» de la mezcla, sin permisos.
  *  - exportFiles: copia varios archivos a la carpeta que elija el usuario.
  *  - pickFolder/copyFromUri: abrir una canción ya separada que esté en una carpeta.
+ *
+ * Y el canal "open_stems/background": servicio en primer plano y notificaciones
+ * (BackgroundTaskService). Flutter manda el estado y recibe las acciones «cancel» y «pause».
  */
 class MainActivity : FlutterActivity() {
     private var pending: MethodChannel.Result? = null
     private var pendingExport: MethodChannel.Result? = null
     private var pendingFolder: MethodChannel.Result? = null
+    private var pendingPermission: MethodChannel.Result? = null
     private var exportList: List<Map<String, String>> = emptyList()
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        BackgroundTaskService.hostAlive = true
+    }
+
+    override fun onDestroy() {
+        // Al salir de verdad de la app (atrás dos veces, cerrar la tarea) el motor Flutter
+        // se destruye y no hay quien siga informando: se para el servicio para no dejar la
+        // notificación colgada. Con la app solo en segundo plano NO se llama a onDestroy.
+        if (!isChangingConfigurations) {
+            BackgroundTaskService.hostAlive = false
+            BackgroundTaskService.onAction = null
+            stopService(Intent(this, BackgroundTaskService::class.java))
+        }
+        super.onDestroy()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        BackgroundTaskService.ensureChannels(this)
+        BackgroundTaskService.hostAlive = true
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "open_stems/platform")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -77,7 +106,121 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // Canal del servicio en primer plano: progreso de trabajos y reproducción.
+        val bg = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "open_stems/background",
+        )
+        bg.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "requestPermission" -> requestNotificationPermission(result)
+                "enabled" -> result.success(notificationsEnabled())
+                "show" -> showBackground(
+                    call.argument<String>("mode"),
+                    call.argument<String>("title"),
+                    call.argument<String>("text"),
+                    (call.argument<Any>("percent") as? Number)?.toInt(),
+                    call.argument<String>("cancelLabel"),
+                    call.argument<String>("pauseLabel"),
+                    result,
+                )
+                "finish" -> {
+                    finishBackground(
+                        call.argument<String>("title"),
+                        call.argument<String>("text"),
+                    )
+                    result.success(null)
+                }
+                "stop" -> {
+                    stopService(Intent(this, BackgroundTaskService::class.java))
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        BackgroundTaskService.onAction = { action ->
+            main.post { bg.invokeMethod("onAction", action) }
+        }
     }
+
+    // ── Servicio en primer plano ─────────────────────────────────────────
+
+    private fun notificationsEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        return nm.areNotificationsEnabled()
+    }
+
+    private fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || notificationsEnabled()) {
+            result.success(notificationsEnabled())
+            return
+        }
+        if (pendingPermission != null) {
+            // Ya hay un diálogo del sistema abierto.
+            result.success(false)
+            return
+        }
+        pendingPermission = result
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_NOTIFICATIONS) return
+        val r = pendingPermission ?: return
+        pendingPermission = null
+        val granted = grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        main.post { r.success(granted) }
+    }
+
+    private fun showBackground(
+        mode: String?,
+        title: String?,
+        text: String?,
+        percent: Int?,
+        cancelLabel: String?,
+        pauseLabel: String?,
+        result: MethodChannel.Result,
+    ) {
+        if (mode != "progress" && mode != "playback") {
+            result.error("args", "modo desconocido", null)
+            return
+        }
+        val intent = Intent(this, BackgroundTaskService::class.java).apply {
+            action = BackgroundTaskService.ACTION_SHOW
+            putExtra(BackgroundTaskService.EXTRA_MODE, mode)
+            putExtra(BackgroundTaskService.EXTRA_TITLE, title ?: "")
+            putExtra(BackgroundTaskService.EXTRA_TEXT, text ?: "")
+            if (percent != null) putExtra(BackgroundTaskService.EXTRA_PERCENT, percent)
+            if (cancelLabel != null) putExtra(BackgroundTaskService.EXTRA_CANCEL, cancelLabel)
+            if (pauseLabel != null) putExtra(BackgroundTaskService.EXTRA_PAUSE, pauseLabel)
+        }
+        try {
+            startForegroundService(intent)
+            result.success(null)
+        } catch (e: Exception) {
+            // Android 12+ puede negar el primer plano si llega desde segundo plano.
+            result.error("bg", e.message ?: "no se pudo iniciar el servicio", null)
+        }
+    }
+
+    private fun finishBackground(title: String?, text: String?) {
+        stopService(Intent(this, BackgroundTaskService::class.java))
+        if (!title.isNullOrEmpty() || !text.isNullOrEmpty()) {
+            BackgroundTaskService.postDone(this, title ?: "", text ?: "")
+        }
+    }
+
 
     private fun sha256(path: String?, result: MethodChannel.Result) {
         if (path == null) {
@@ -351,6 +494,7 @@ class MainActivity : FlutterActivity() {
         private const val CREATE_DOCUMENT = 4243
         private const val PICK_TREE = 4244
         private const val PICK_FOLDER = 4245
+        private const val REQUEST_NOTIFICATIONS = 4246
         private const val WAV_MIME = "audio/x-wav"
     }
 }

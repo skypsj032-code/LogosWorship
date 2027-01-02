@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
+import 'engine/background_service.dart';
 import 'engine/beats.dart';
 import 'engine/chord_shapes.dart';
 import 'engine/chords.dart';
@@ -19,6 +20,7 @@ import 'engine/section_queue.dart';
 import 'engine/service_lock.dart';
 import 'engine/song_mix.dart';
 import 'engine/stem_player.dart';
+import 'engine/track_kind.dart';
 import 'engine/worship_pad.dart';
 import 'engine/worship_pad_bridge.dart';
 import 'stage_mode_screen.dart';
@@ -27,6 +29,7 @@ import 'ui/palette.dart';
 import 'ui/section_marker_bar.dart';
 import 'ui/service_lock_button.dart';
 import 'ui/theme.dart';
+import 'ui/track_kind_badge.dart';
 import 'ui/worship_pad_bar.dart';
 import 'worship_presets.dart';
 
@@ -186,6 +189,19 @@ class _MixerScreenState extends State<MixerScreen> {
   bool _meterHelp =
       false; // «¿Para qué sirve?» abierto en el panel del metrónomo
 
+  // Tipo MR/AR de la canción: se lee de song.json (o se sugiere) y se cambia tocando
+  // la insignia de la cabecera.
+  TrackKind _kind = TrackKind.unknown;
+
+  // Notificación del mezclador: análisis en curso (con progreso) o reproducción cuando
+  // la app queda oculta (servicio en primer plano, tipo mediaPlayback).
+  late final BackgroundSession _bg = BackgroundSession();
+  bool _appVisible = true;
+  bool _disposed = false;
+  bool _beatsBusy = false; // calculando beats.json
+  bool _chordsBusy = false; // calculando chords.json
+  final _beatsProgress = ValueNotifier<double>(0);
+
   // Letra: se saca a petición (tarda ~1 min) y queda guardada en lyrics.json.
   Lyrics? _lyrics;
   bool _lyricsBusy = false;
@@ -208,6 +224,15 @@ class _MixerScreenState extends State<MixerScreen> {
         if (s.isCue) _right[s] = 0; // clic y guía: nunca al público
       }
       _restoreMix();
+      _kind = TrackKindStore.load(
+        widget.stemsDir,
+        name: widget.title,
+        vocalsMuted: _muted.contains(Stem.vocals),
+      );
+      _beatsProgress.addListener(_onBgTick);
+      _chordsProgress.addListener(_onBgTick);
+      _lyricsProgress.addListener(_onBgTick);
+      _bg.onPause = _pause;
       _player!.setSplit(_split);
       if (_split) _keepScreenOn(true);
       _player!.waveforms().then((w) {
@@ -259,20 +284,92 @@ class _MixerScreenState extends State<MixerScreen> {
     } on StateError catch (e) {
       _error = e.message;
     }
-    // Sin servicio en primer plano todavía: al salir de la app se pausa.
+    // Al salir de la app (Inicio, otra app, pantalla apagada) la reproducción sigue: el
+    // servicio en primer plano mantiene el proceso vivo y muestra la notificación con
+    // «Pausa». Al volver la app, la notificación se quita (la música no para).
     _life = AppLifecycleListener(
+      onShow: () {
+        _appVisible = true;
+        _syncBackground();
+      },
       onHide: () {
-        _pause();
+        _appVisible = false;
         _saveMix();
+        _syncBackground();
       },
     );
     _tick = Timer.periodic(const Duration(milliseconds: 33), (_) => _update());
   }
 
+  /// Un tick de progreso de análisis/letra: refresca la notificación.
+  void _onBgTick() => _syncBackground();
+
+  /// La notificación que corresponde ahora: letra (si se está sacando con Whisper),
+  /// pulsos/acordes que falten calcular, o la reproducción si la app está oculta.
+  BgNotification? _desiredBackground() {
+    String pct(double v) => '${(v.clamp(0.0, 1.0) * 100).floor()} %';
+    int percent(double v) => (v.clamp(0.0, 1.0) * 100).floor();
+    final title = widget.title;
+    if (_lyricsBusy) {
+      final p = percent(_lyricsProgress.value);
+      return BgNotification(
+        mode: BgMode.progress,
+        status: BgStatus.running,
+        title: title,
+        text: tr(
+          'Transcribiendo la letra… ${pct(_lyricsProgress.value)}',
+          'Transcribing lyrics… ${pct(_lyricsProgress.value)}',
+          '가사 받아쓰는 중… ${pct(_lyricsProgress.value)}',
+        ),
+        percent: p,
+      );
+    }
+    if (_beatsBusy || _chordsBusy) {
+      final v = _beatsBusy && _chordsBusy
+          ? (_beatsProgress.value + _chordsProgress.value) / 2
+          : _beatsBusy
+          ? _beatsProgress.value
+          : _chordsProgress.value;
+      final what = _beatsBusy && _chordsBusy
+          ? tr('Pulsos y acordes', 'Beats and chords', '박자·코드 분석')
+          : _beatsBusy
+          ? tr('Detectando los pulsos', 'Finding the beat', '박자 분석')
+          : tr('Detectando los acordes', 'Finding the chords', '코드 분석');
+      return BgNotification(
+        mode: BgMode.progress,
+        status: BgStatus.running,
+        title: title,
+        text: '$what… ${pct(v)}',
+        percent: percent(v),
+      );
+    }
+    if (!_appVisible && _playing) {
+      final type = _kind == TrackKind.unknown ? '' : ' · ${_kind.badge}';
+      return BgNotification(
+        mode: BgMode.playback,
+        status: BgStatus.running,
+        title: title,
+        text: '${tr('Reproduciendo', 'Playing', '재생 중')}$type',
+        pauseLabel: tr('Pausa', 'Pause', '일시정지'),
+      );
+    }
+    return null;
+  }
+
+  void _syncBackground() {
+    if (_disposed) return;
+    unawaited(_bg.sync(_desiredBackground()));
+  }
+
   /// Acordes, letra y pulsos de una canción separada.
   void _analyze() {
+    // Solo si falta chords.json hay algo que calcular (y que anunciar).
+    _chordsBusy = !File('${widget.stemsDir}/chords.json').existsSync();
+    if (_chordsBusy) _syncBackground();
     ChordChart.load(widget.stemsDir, progress: _chordsProgress).then(
       (c) {
+        _chordsBusy = false;
+        _syncBackground();
         if (mounted) {
           setState(() {
             _rawChords = c;
@@ -282,6 +379,8 @@ class _MixerScreenState extends State<MixerScreen> {
         }
       },
       onError: (Object e) {
+        _chordsBusy = false;
+        _syncBackground();
         if (mounted) {
           setState(() => _chordsError = e is StateError ? e.message : '$e');
         }
@@ -295,15 +394,22 @@ class _MixerScreenState extends State<MixerScreen> {
   /// 곡의 박자 타임라인(beats.json). 없으면 엔진이 한 번 검출한다 — 스템 이름이 없는
   /// 단일 MR(track01.wav)·멀티트랙도 엔진이 MR 트랙을 합쳐 검출한다.
   void _loadBeats() {
+    _beatsBusy = !File('${widget.stemsDir}/beats.json').existsSync();
+    if (_beatsBusy) _syncBackground();
     BeatGrid.load(
       widget.stemsDir,
       modelPath: '${widget.modelsDir}/$beatModelFile',
       threads: widget.threads,
+      progress: _beatsProgress,
     ).then(
       (b) {
+        _beatsBusy = false;
+        _syncBackground();
         if (mounted) _useGrid(b);
       },
       onError: (Object e) {
+        _beatsBusy = false;
+        _syncBackground();
         if (mounted) {
           setState(() => _beatsError = e is StateError ? e.message : '$e');
         }
@@ -327,6 +433,7 @@ class _MixerScreenState extends State<MixerScreen> {
 
   @override
   void dispose() {
+    _disposed = true;
     _tick?.cancel();
     _boundary?.cancel();
     _boundary = null;
@@ -334,8 +441,13 @@ class _MixerScreenState extends State<MixerScreen> {
     _queue.reset();
     _stage.dispose();
     _life.dispose();
+    _bg.dispose();
     _chordScroll.dispose();
+    _beatsProgress.removeListener(_onBgTick);
+    _beatsProgress.dispose();
+    _chordsProgress.removeListener(_onBgTick);
     _chordsProgress.dispose();
+    _lyricsProgress.removeListener(_onBgTick);
     _lyricsProgress.dispose();
     _saveMix();
     if (_split) _keepScreenOn(false);
@@ -383,11 +495,14 @@ class _MixerScreenState extends State<MixerScreen> {
     _scheduleBoundary(snap, playing);
     // Solo se redibuja si algo cambió (en pausa no gasta batería).
     if (pos != _pos || playing != _playing || meters || pad != _pad) {
+      final playChanged = playing != _playing;
       setState(() {
         _pos = pos;
         _playing = playing;
         _pad = pad;
       });
+      // Si empieza o para la música cambia lo que debe mostrar la notificación.
+      if (playChanged) _syncBackground();
     }
     _stage.value = StageModeState(
       title: widget.title,
@@ -395,6 +510,7 @@ class _MixerScreenState extends State<MixerScreen> {
       pad: pad,
       locked: _lock.locked,
       tempoPct: _tempoPct,
+      kind: _kind,
     );
   }
 
@@ -500,6 +616,7 @@ class _MixerScreenState extends State<MixerScreen> {
       pad: _pad,
       locked: _lock.locked,
       tempoPct: _tempoPct,
+      kind: _kind,
     );
   }
 
@@ -1276,6 +1393,39 @@ class _MixerScreenState extends State<MixerScreen> {
   String get _pitchText =>
       _pitch == 0 ? '0' : (_pitch > 0 ? '+$_pitch' : '−${-_pitch}');
 
+  /// Hoja «¿MR o AR?» de la cabecera: guarda la elección en song.json y la pasa a
+  /// Stage Mode. La sugerencia del nombre solo marca la opción inicial.
+  Future<void> _changeKind() async {
+    final guess = guessTrackKind(
+      widget.title,
+      vocalsMuted: _muted.contains(Stem.vocals),
+    );
+    final picked = await showTrackKindSheet(
+      context,
+      name: widget.title,
+      initial: _kind == TrackKind.ar ? TrackKind.ar : TrackKind.mr,
+      guess: guess,
+      confirmLabel: tr('Guardar', 'Save', '저장'),
+    );
+    if (picked == null || !mounted) return;
+    TrackKindStore.save(widget.stemsDir, picked);
+    setState(() => _kind = picked);
+    _syncStage();
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            tr(
+              'Tipo guardado: ${picked.label}',
+              'Saved as ${picked.label}',
+              '${picked.label}(으)로 표시했어요',
+            ),
+          ),
+        ),
+      );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = _player;
@@ -1308,15 +1458,29 @@ class _MixerScreenState extends State<MixerScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Semantics(
-                              header: true,
-                              child: Text(
-                                widget.title,
-                                style: t.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Flexible(
+                                  child: Semantics(
+                                    header: true,
+                                    child: Text(
+                                      widget.title,
+                                      style: t.titleMedium?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                      maxLines: 2,
+                                    ),
+                                  ),
                                 ),
-                                maxLines: 2,
-                              ),
+                                const SizedBox(width: 4),
+                                // 한 번 탭해서 MR ↔ AR 변경 (48 dp 터치 영역).
+                                TrackKindBadge(
+                                  key: const ValueKey('mixer-kind-badge'),
+                                  kind: _kind,
+                                  onTap: _changeKind,
+                                ),
+                              ],
                             ),
                             if (_songFacts.isNotEmpty)
                               Text(
@@ -2438,6 +2602,8 @@ class _MixerScreenState extends State<MixerScreen> {
       _lyricsError = null;
       _lyricsProgress.value = 0;
     });
+    // La transcripción tarda minutos: con notificación sigue con la pantalla apagada.
+    _syncBackground();
     try {
       final l = await Lyrics.transcribe(
         widget.stemsDir,
@@ -2454,7 +2620,10 @@ class _MixerScreenState extends State<MixerScreen> {
         setState(() => _lyricsError = e is StateError ? e.message : '$e');
       }
     } finally {
-      if (mounted) setState(() => _lyricsBusy = false);
+      if (mounted) {
+        setState(() => _lyricsBusy = false);
+        _syncBackground();
+      }
     }
   }
 

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Nombre que se ve en el launcher y en la notificación (en) -->
+    <string name="app_name">LogosWorship</string>
+    <!-- Canales de notificación del servicio en primer plano -->
+    <string name="bg_channel_progress">Task progress</string>
+    <string name="bg_channel_playback">Background playback</string>
+    <string name="bg_channel_done">Finished tasks</string>
+</resources>

@@ -33,6 +33,7 @@ const songDataFiles = {
   'meter_marks.json',
   'sections.json',
   'mix.json',
+  'song.json', // tipo MR/AR elegido por el usuario
 };
 
 const _audio = ['.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus'];

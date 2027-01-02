@@ -28,10 +28,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'engine/section_queue.dart';
+import 'engine/track_kind.dart';
 import 'engine/worship_pad.dart';
 import 'ui/palette.dart';
 import 'ui/service_lock_button.dart';
 import 'ui/theme.dart';
+import 'ui/track_kind_badge.dart';
 
 /// Stage Mode 화면 하나가 그리는 데 필요한 값 전부.
 class StageModeState {
@@ -41,6 +43,7 @@ class StageModeState {
     required this.pad,
     required this.locked,
     this.tempoPct = 100,
+    this.kind = TrackKind.unknown,
   });
 
   /// 곡 제목.
@@ -58,6 +61,9 @@ class StageModeState {
   /// 재생 속도(%). 100이 아니면 머리줄에 보여 준다.
   final int tempoPct;
 
+  /// MR(반주) / AR(원곡). NOW·NEXT 카드의 작은 배지로 보여 준다.
+  final TrackKind kind;
+
   @override
   bool operator ==(Object other) =>
       other is StageModeState &&
@@ -65,10 +71,11 @@ class StageModeState {
       other.snapshot == snapshot &&
       other.pad == pad &&
       other.locked == locked &&
-      other.tempoPct == tempoPct;
+      other.tempoPct == tempoPct &&
+      other.kind == kind;
 
   @override
-  int get hashCode => Object.hash(title, snapshot, pad, locked, tempoPct);
+  int get hashCode => Object.hash(title, snapshot, pad, locked, tempoPct, kind);
 }
 
 /// 패드 상태를 한 줄로: 꺼짐 · C 키 재생 중 · G 키 유지 중 · G 키로 전환 중… · 4초 페이드아웃 중.
@@ -388,6 +395,14 @@ class _StageModeScreenState extends State<StageModeScreen> {
                   letterSpacing: 1.6,
                 ),
               ),
+              if (s.kind != TrackKind.unknown) ...[
+                const SizedBox(width: Spacing.sm),
+                TrackKindBadge(
+                  key: const ValueKey('stage-now-kind'),
+                  kind: s.kind,
+                  scheme: cs,
+                ),
+              ],
               const SizedBox(width: Spacing.sm),
               Expanded(
                 child: snap.currentBar == null
@@ -556,25 +571,39 @@ class _StageModeScreenState extends State<StageModeScreen> {
                   letterSpacing: 1.6,
                 ),
               ),
+              if (s.kind != TrackKind.unknown) ...[
+                const SizedBox(width: Spacing.sm),
+                TrackKindBadge(
+                  key: const ValueKey('stage-next-kind'),
+                  kind: s.kind,
+                  scheme: cs,
+                ),
+              ],
               const SizedBox(width: Spacing.sm),
               if (hasPending)
-                Container(
-                  key: const ValueKey('stage-pending-badge'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.primaryContainer,
-                    borderRadius: BorderRadius.circular(Radii.full),
-                  ),
-                  child: Text(
-                    tr('En el próximo compás', 'Next bar', '다음 마디에 실행'),
-                    style: TextStyle(
-                      color: cs.onPrimaryContainer,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w900,
-                      fontFeatures: Palette.tabular,
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Container(
+                      key: const ValueKey('stage-pending-badge'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.primaryContainer,
+                        borderRadius: BorderRadius.circular(Radii.full),
+                      ),
+                      child: Text(
+                        tr('En el próximo compás', 'Next bar', '다음 마디에 실행'),
+                        style: TextStyle(
+                          color: cs.onPrimaryContainer,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w900,
+                          fontFeatures: Palette.tabular,
+                        ),
+                      ),
                     ),
                   ),
                 ),
