@@ -48,6 +48,34 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Restore release signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Release signing secrets missing::Add these repository secrets first:$missing"
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \r\n\t' | base64 --decode > app/android/logosworship-release.jks
+          chmod 600 app/android/logosworship-release.jks
+          keytool -list -keystore app/android/logosworship-release.jks -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD > /dev/null
+          cat > app/android/key.properties <<EOF
+          storeFile=logosworship-release.jks
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+          chmod 600 app/android/key.properties
+          echo "Release keystore restored: alias=$ANDROID_KEY_ALIAS"
+
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
@@ -128,8 +156,11 @@ jobs:
           bash engine/tools/copy_jnilibs.sh "$ABI"
           ls -lh "app/android/app/src/main/jniLibs/${ABI}/"
 
-      - name: Flutter pub get and build APK (release, debug-signed)
+      - name: Flutter pub get and build APK (release, fixed signing)
         working-directory: app
+        env:
+          # versionCode = 1000 + run_number: above pubspec's (+5) and rises on every build.
+          VERSION_CODE_OFFSET: "1000"
         run: |
           ABI="${{ inputs.abi || 'arm64-v8a' }}"
           if [ "$ABI" = "arm64-v8a" ]; then
@@ -137,9 +168,26 @@ jobs:
           else
             TARGET_PLATFORM="android-x64"
           fi
+          VERSION_CODE=$((VERSION_CODE_OFFSET + ${{ github.run_number }}))
+          echo "versionCode=$VERSION_CODE (versionName comes from pubspec.yaml)"
           flutter pub get
-          flutter build apk --release --target-platform "$TARGET_PLATFORM"
+          flutter build apk --release --target-platform "$TARGET_PLATFORM" --build-number "$VERSION_CODE"
           ls -lh build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Verify APK signing certificate
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$SDK/build-tools/35.0.0/apksigner"
+          APK="app/build/app/outputs/flutter-apk/app-release.apk"
+          "$APKSIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/apksigner-out.txt"
+          ACTUAL=$(awk '/certificate SHA-256 digest/ {print tolower($NF); exit}' "$RUNNER_TEMP/apksigner-out.txt")
+          EXPECTED="f64896ea287d97b828c9384b9425294318de4bcd8c460c0dc8725ad7212bc496"
+          echo "APK signer SHA-256: $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error title=Unexpected APK signer::APK is not signed with the LogosWorship release key (expected $EXPECTED)"
+            exit 1
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -147,3 +195,7 @@ jobs:
           name: LogosWorship-${{ inputs.abi || 'arm64-v8a' }}-pad-${{ inputs.enable_worship_pad }}-stretch-${{ inputs.use_signalsmith_stretch }}
           path: app/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 14
+
+      - name: Remove signing files from the workspace
+        if: always()
+        run: rm -f app/android/key.properties app/android/logosworship-release.jks
