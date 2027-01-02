@@ -1,9 +1,12 @@
 // Mundo visual «Focos de escenario»: escenario a oscuras, cada pista es un foco de su color.
+// Los colores salen de los tokens Material 3 de `ui/theme.dart` (roles de color y los cinco
+// niveles de surface container); esta clase solo elige entre el modo oscuro y el claro.
 import '../i18n.dart';
 
 import 'package:flutter/material.dart';
 
 import '../engine/stem_player.dart';
+import 'theme.dart';
 
 /// Elección del usuario: seguir al sistema, claro u oscuro.
 enum AppThemeMode {
@@ -19,32 +22,84 @@ enum AppThemeMode {
 }
 
 /// Colores de la app. Son getters (no constantes) porque cambian con el modo; al cambiarlo,
-/// `OpenStemsApp` repinta todo el árbol. El oscuro es el original; el claro mantiene los
-/// mismos contrastes (texto 4,5:1 o más; las pistas son más oscuras para verse sobre claro).
+/// `OpenStemsApp` repinta todo el árbol. El oscuro es el original (M3 dark, OLED profundo);
+/// el claro mantiene los mismos contrastes (texto 4,5:1 o más; las pistas son más oscuras
+/// para verse sobre claro).
 abstract final class Palette {
   /// Lo fija `OpenStemsApp` antes de construir la interfaz.
   static bool light = false;
 
-  static Color _c(int dark, int lightValue) => Color(light ? lightValue : dark);
+  static Color _c(Color dark, Color lightValue) => light ? lightValue : dark;
 
-  static Color get bg => _c(0xFF0E0F14, 0xFFF6F4EF);
-  static Color get surface => _c(0xFF171922, 0xFFFFFFFF);
-  // Hojas inferiores y elementos activos.
-  static Color get raised => _c(0xFF20232E, 0xFFFFFFFF);
-  static Color get line => _c(0xFF2A2C38, 0xFFD9D5CC);
-  static Color get text => _c(0xFFF3F1EC, 0xFF1B1C22);
-  // Oscuro: 6,6:1 sobre bg, 5,9:1 sobre surface. Claro: 5,6:1 sobre bg.
-  static Color get muted => _c(0xFF9A9CA8, 0xFF5F616E);
+  // ── Roles M3 (surface + 5 surface containers) ──────────────────────────────
+  static Color get bg => _c(DarkTokens.surface, LightTokens.surface);
+  static Color get surface =>
+      _c(DarkTokens.surfaceContainer, LightTokens.surfaceContainerLowest);
+  static Color get surfaceContainerLowest =>
+      _c(DarkTokens.surfaceContainerLowest, LightTokens.surfaceContainerLowest);
+  static Color get surfaceContainerLow =>
+      _c(DarkTokens.surfaceContainerLow, LightTokens.surfaceContainerLow);
+  static Color get surfaceContainer =>
+      _c(DarkTokens.surfaceContainer, LightTokens.surfaceContainer);
+  static Color get surfaceContainerHigh =>
+      _c(DarkTokens.surfaceContainerHigh, LightTokens.surfaceContainerHigh);
+  static Color get surfaceContainerHighest => _c(
+    DarkTokens.surfaceContainerHighest,
+    LightTokens.surfaceContainerHighest,
+  );
+  static Color get onSurface => _c(DarkTokens.onSurface, LightTokens.onSurface);
+  static Color get onSurfaceVariant =>
+      _c(DarkTokens.onSurfaceVariant, LightTokens.onSurfaceVariant);
+  static Color get outline => _c(DarkTokens.outline, LightTokens.outline);
+  static Color get outlineVariant =>
+      _c(DarkTokens.outlineVariant, LightTokens.outlineVariant);
+  static Color get primary => _c(DarkTokens.primary, LightTokens.primary);
+  static Color get onPrimary => _c(DarkTokens.onPrimary, LightTokens.onPrimary);
+  static Color get primaryContainer =>
+      _c(DarkTokens.primaryContainer, LightTokens.primaryContainer);
+  static Color get onPrimaryContainer =>
+      _c(DarkTokens.onPrimaryContainer, LightTokens.onPrimaryContainer);
+  static Color get secondaryContainer =>
+      _c(DarkTokens.secondaryContainer, LightTokens.secondaryContainer);
+  static Color get onSecondaryContainer =>
+      _c(DarkTokens.onSecondaryContainer, LightTokens.onSecondaryContainer);
+  static Color get tertiary => _c(DarkTokens.tertiary, LightTokens.tertiary);
+  static Color get onTertiary =>
+      _c(DarkTokens.onTertiary, LightTokens.onTertiary);
+  static Color get tertiaryContainer =>
+      _c(DarkTokens.tertiaryContainer, LightTokens.tertiaryContainer);
+  static Color get onTertiaryContainer =>
+      _c(DarkTokens.onTertiaryContainer, LightTokens.onTertiaryContainer);
+  static Color get error => _c(DarkTokens.error, LightTokens.error);
+  static Color get onError => _c(DarkTokens.onError, LightTokens.onError);
+  static Color get errorContainer =>
+      _c(DarkTokens.errorContainer, LightTokens.errorContainer);
+  static Color get onErrorContainer =>
+      _c(DarkTokens.onErrorContainer, LightTokens.onErrorContainer);
+  static Color get success => _c(DarkTokens.success, LightTokens.success);
+  static Color get onSuccess => _c(DarkTokens.onSuccess, LightTokens.onSuccess);
+
+  // ── Alias de la app (compatibilidad con el resto de pantallas) ─────────────
+  /// Hojas inferiores y elementos activos.
+  static Color get raised =>
+      _c(DarkTokens.surfaceContainerHigh, LightTokens.surfaceContainerLowest);
+
+  /// Líneas decorativas y bordes de controles.
+  static Color get line =>
+      _c(DarkTokens.outlineVariant, LightTokens.outlineVariant);
+  static Color get text => onSurface;
+  // Oscuro: onSurfaceVariant sobre los cinco containers da 7,0:1 o más.
+  static Color get muted => onSurfaceVariant;
   // Solo para cosas desactivadas o ya pasadas.
-  static Color get faint => _c(0xFF5E6070, 0xFF9A9CA8);
+  static Color get faint => _c(DarkTokens.faint, LightTokens.faint);
   // Acordes y «lo que suena ahora».
-  static Color get chord => _c(0xFFFFD36B, 0xFFA85F00);
+  static Color get chord => primary;
   // Casilla que suena: oscuro, gris claro que no deslumbra; claro, gris oscuro.
-  static Color get nowCell => _c(0xFFC9CCD6, 0xFF3A3D4A);
-  static Color get danger => _c(0xFFFF7A6B, 0xFFC23B2E);
+  static Color get nowCell => _c(DarkTokens.nowCell, LightTokens.nowCell);
+  static Color get danger => error;
 
   /// Color de lo que va escrito o dibujado SOBRE un relleno vivo (pista, acorde, píldora).
-  static Color get onFill => _c(0xFF0E0F14, 0xFFFFFFFF);
+  static Color get onFill => _c(DarkTokens.onFill, LightTokens.onFill);
 
   static final _stemDark = {
     Stem.vocals: Color(0xFFA77BFF),
@@ -86,86 +141,13 @@ abstract final class Palette {
       if (stems.contains(s)) s,
   ];
 
+  /// Números de ancho fijo: marcas, pulsos y tiempos no bailan al cambiar.
   static const tabular = [FontFeature.tabularFigures()];
 
-  static ThemeData theme() {
-    final brightness = light ? Brightness.light : Brightness.dark;
-    final scheme =
-        ColorScheme.fromSeed(
-          seedColor: _stemDark[Stem.vocals]!,
-          brightness: brightness,
-        ).copyWith(
-          surface: bg,
-          onSurface: text,
-          onSurfaceVariant: muted,
-          surfaceContainerLowest: bg,
-          surfaceContainerLow: surface,
-          surfaceContainer: surface,
-          surfaceContainerHigh: raised,
-          surfaceContainerHighest: raised,
-          primary: text,
-          onPrimary: onFill,
-          secondaryContainer: raised,
-          onSecondaryContainer: text,
-          outline: line,
-          outlineVariant: line,
-          error: danger,
-        );
-    final base = ThemeData(colorScheme: scheme, useMaterial3: true);
-    return base.copyWith(
-      scaffoldBackgroundColor: bg,
-      textTheme: base.textTheme.apply(bodyColor: text, displayColor: text),
-      appBarTheme: AppBarTheme(
-        backgroundColor: bg,
-        foregroundColor: text,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-      ),
-      bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: raised,
-        showDragHandle: true,
-        dragHandleColor: muted,
-      ),
-      dialogTheme: DialogThemeData(backgroundColor: raised),
-      snackBarTheme: SnackBarThemeData(
-        backgroundColor: text,
-        contentTextStyle: TextStyle(color: bg),
-        behavior: SnackBarBehavior.floating,
-      ),
-      sliderTheme: SliderThemeData(
-        activeTrackColor: text,
-        inactiveTrackColor: line,
-        thumbColor: text,
-      ),
-      progressIndicatorTheme: ProgressIndicatorThemeData(
-        color: text,
-        linearTrackColor: line,
-      ),
-      // Selector: la opción elegida es una pastilla clara, como las pestañas.
-      segmentedButtonTheme: SegmentedButtonThemeData(
-        style: ButtonStyle(
-          backgroundColor: WidgetStateProperty.resolveWith(
-            (s) => s.contains(WidgetState.selected) ? text : null,
-          ),
-          foregroundColor: WidgetStateProperty.resolveWith(
-            (s) => s.contains(WidgetState.disabled)
-                ? faint
-                : s.contains(WidgetState.selected)
-                ? bg
-                : text,
-          ),
-          side: WidgetStatePropertyAll(BorderSide(color: line)),
-        ),
-      ),
-      dividerTheme: DividerThemeData(color: line, space: 1),
-      textSelectionTheme: TextSelectionThemeData(
-        cursorColor: chord,
-        selectionColor: chord.withValues(alpha: 0.35),
-        selectionHandleColor: chord,
-      ),
-    );
-  }
+  static ColorScheme colorScheme() =>
+      light ? lightColorScheme() : darkColorScheme();
+
+  static ThemeData theme() => buildAppTheme(colorScheme(), light: light);
 }
 
 String fmtTime(Duration d) =>

@@ -3,6 +3,7 @@
 // 실수 탭으로 락이 풀리지 않도록 해제는 [ServiceLock.holdToUnlock] 길게 누르기 + 확인
 // 대화상자 두 단계다. 누르는 동안 남은 시간이 고리로 차오른다.
 // 상태(잠겼는지)는 화면이 들고, 이 위젯은 알리기만 한다.
+// 색은 테마의 ColorScheme(M3 역할)에서 읽는다: Stage Mode는 고정 dark, 믹서는 앱 테마.
 import '../i18n.dart';
 
 import 'dart:async';
@@ -11,7 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../engine/service_lock.dart';
-import 'palette.dart';
+import 'theme.dart';
 
 class ServiceLockButton extends StatefulWidget {
   const ServiceLockButton({
@@ -19,7 +20,7 @@ class ServiceLockButton extends StatefulWidget {
     required this.locked,
     required this.onLock,
     required this.onUnlockRequested,
-    this.size = 48,
+    this.size = Sizes.minTouchTarget,
     this.iconSize = 24,
   });
 
@@ -32,7 +33,7 @@ class ServiceLockButton extends StatefulWidget {
   /// 잠긴 상태에서 [ServiceLock.holdToUnlock] 동안 길게 눌렀을 때: 해제 확인을 묻는다.
   final VoidCallback onUnlockRequested;
 
-  /// 버튼 터치 영역(한 변, dp). 최소 44.
+  /// 버튼 터치 영역(한 변, dp). 최소 48.
   final double size;
 
   final double iconSize;
@@ -89,6 +90,7 @@ class _ServiceLockButtonState extends State<ServiceLockButton> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final locked = widget.locked;
     final icon = locked ? Icons.lock_rounded : Icons.lock_open_rounded;
     final tip = locked
@@ -98,7 +100,8 @@ class _ServiceLockButtonState extends State<ServiceLockButton> {
             '서비스 락 켜짐 — 2초 길게 눌러 해제',
           )
         : tr('Bloquear el servicio', 'Lock service', '서비스 락 켜기');
-    final color = locked ? Palette.chord : Palette.text;
+    final bg = locked ? cs.primaryContainer : cs.surfaceContainerHigh;
+    final color = locked ? cs.onPrimaryContainer : cs.onSurface;
     // Tooltip으로 감싸지 않는다: Tooltip의 길게 누르기 인식기가 제스처 경합에서 이겨
     // 정작 2초 길게 누르기(onTapDown)가 전달되지 않는다. 안내는 Semantics로 남긴다.
     return Semantics(
@@ -117,20 +120,26 @@ class _ServiceLockButtonState extends State<ServiceLockButton> {
           child: Stack(
             alignment: Alignment.center,
             children: [
+              // M3 tonal container: 잠김=primaryContainer, 풀림=surfaceContainerHigh.
+              Container(
+                width: widget.size,
+                height: widget.size,
+                decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
+              ),
               if (_holding)
                 SizedBox.square(
                   dimension: widget.size - 4,
                   child: CircularProgressIndicator(
                     value: _progress,
                     strokeWidth: 3,
-                    color: Palette.chord,
-                    backgroundColor: Palette.line,
+                    color: cs.primary,
+                    backgroundColor: cs.outlineVariant,
                   ),
                 ),
               Icon(
                 icon,
                 size: widget.iconSize,
-                color: _holding ? Palette.chord : color,
+                color: _holding ? cs.primary : color,
               ),
             ],
           ),

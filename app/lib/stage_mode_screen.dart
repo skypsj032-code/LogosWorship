@@ -1,7 +1,14 @@
 // 3단계 — NOW/NEXT Stage Mode 화면(stage_mode_screen.dart).
 //
 // 어두운 예배실에서 한눈에 읽히는 고대비·큰 글씨 화면이다. 위젯 색은 앱 테마(밝게/어둡게)와
-// 상관없이 검은 바탕·흰 글씨로 고정한다.
+// 상관없이 M3 dark 토큰(ui/theme.dart의 DarkTokens)으로 고정한다.
+//
+// Material 3 표면 톤 계층으로 영역을 나눈다(테두리 대신):
+//  - 배경: surface — 화면 바탕
+//  - NOW: surfaceContainerHigh — 지금 섹션(초대형 이름·마디/박자)
+//  - NEXT: surfaceContainer, 예약 중이면 primaryContainer/onPrimaryContainer 배지로 강조
+//  - 섹션 그리드: surfaceContainer 타일, 지금=primaryContainer, 예약=tertiaryContainer
+//  - 하단 엄지 존: surfaceContainerLow — 재생/일시정지·서비스 락·루프
 //
 // 보여 주는 것:
 //  - NOW: 지금 섹션 이름(초대형), 지금 마디/전체 마디, 남은 마디, 다음 마디 경계까지 남은 박,
@@ -24,6 +31,7 @@ import 'engine/section_queue.dart';
 import 'engine/worship_pad.dart';
 import 'ui/palette.dart';
 import 'ui/service_lock_button.dart';
+import 'ui/theme.dart';
 
 /// Stage Mode 화면 하나가 그리는 데 필요한 값 전부.
 class StageModeState {
@@ -61,20 +69,6 @@ class StageModeState {
 
   @override
   int get hashCode => Object.hash(title, snapshot, pad, locked, tempoPct);
-}
-
-/// Stage Mode 전용 색: 검은 바탕에 흰 글씨, 강조는 금색·하늘색·초록.
-abstract final class _StageColors {
-  static const bg = Color(0xFF000000);
-  static const panel = Color(0xFF101318);
-  static const panel2 = Color(0xFF1B2029);
-  static const line = Color(0xFF3A4252);
-  static const text = Color(0xFFFFFFFF);
-  static const muted = Color(0xFFB8BFCC);
-  static const accent = Color(0xFFFFC857);
-  static const pending = Color(0xFF56D0FF);
-  static const go = Color(0xFF4BE38A);
-  static const dark = Color(0xFF05070A);
 }
 
 /// 패드 상태를 한 줄로: 꺼짐 · C 키 재생 중 · G 키 유지 중 · G 키로 전환 중… · 4초 페이드아웃 중.
@@ -170,92 +164,85 @@ class _StageModeScreenState extends State<StageModeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final dark = ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      colorScheme:
-          ColorScheme.fromSeed(
-            seedColor: _StageColors.accent,
-            brightness: Brightness.dark,
-          ).copyWith(
-            primary: _StageColors.accent,
-            onPrimary: _StageColors.dark,
-            surface: _StageColors.panel,
-            onSurface: _StageColors.text,
-          ),
-      scaffoldBackgroundColor: _StageColors.bg,
+    // Escenario: siempre oscuro (M3 dark), independiente del tema de la app.
+    final theme = buildAppTheme(darkColorScheme(), light: false).copyWith(
       snackBarTheme: const SnackBarThemeData(
-        backgroundColor: _StageColors.text,
-        contentTextStyle: TextStyle(color: _StageColors.dark, fontSize: 16),
+        backgroundColor: DarkTokens.onSurface,
+        contentTextStyle: TextStyle(color: DarkTokens.surface, fontSize: 16),
         behavior: SnackBarBehavior.floating,
       ),
     );
     return Theme(
-      data: dark,
+      data: theme,
       child: ValueListenableBuilder<StageModeState>(
         valueListenable: widget.state,
-        builder: (context, s, _) => PopScope(
-          canPop: !s.locked,
-          onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && s.locked) _noticeLocked();
-          },
-          child: Scaffold(
-            backgroundColor: _StageColors.bg,
-            body: SafeArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _header(s),
-                  if (s.locked) _lockBanner(),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _nowPanel(s),
-                          const SizedBox(height: 10),
-                          _nextPanel(s),
-                          const SizedBox(height: 14),
-                          _jumpGrid(s),
-                          const SizedBox(height: 14),
-                          _loopButton(s),
-                          const SizedBox(height: 14),
-                          _padPanel(s),
-                          const SizedBox(height: 14),
-                          _playButton(s),
-                        ],
+        builder: (context, s, _) {
+          final cs = theme.colorScheme;
+          return PopScope(
+            canPop: !s.locked,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop && s.locked) _noticeLocked();
+            },
+            child: Scaffold(
+              backgroundColor: cs.surface,
+              body: SafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _header(s, cs),
+                    if (s.locked) _lockBanner(cs),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(
+                          Spacing.md,
+                          Spacing.sm,
+                          Spacing.md,
+                          Spacing.md,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _nowPanel(s, cs),
+                            const SizedBox(height: Spacing.sm),
+                            _nextPanel(s, cs),
+                            const SizedBox(height: Spacing.md),
+                            _jumpGrid(s, cs),
+                            const SizedBox(height: Spacing.md),
+                            _padPanel(s, cs),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    _thumbZone(s, cs),
+                  ],
+                ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
 
   // ── 머리줄 ────────────────────────────────────────────────────
-  Widget _header(StageModeState s) {
+  Widget _header(StageModeState s, ColorScheme cs) {
     final facts = [
       tr('Modo escenario', 'Stage Mode', '무대 모드'),
       if (s.tempoPct != 100) '${s.tempoPct} %',
     ].join(' · ');
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 6, 8, 4),
+      padding: const EdgeInsets.fromLTRB(4, 4, 16, 4),
       child: Row(
         children: [
           IconButton(
             key: const ValueKey('stage-exit'),
             tooltip: tr('Salir', 'Exit', '나가기'),
             iconSize: 28,
-            color: _StageColors.text,
+            color: cs.onSurface,
             onPressed: s.locked ? _noticeLocked : _exit,
             icon: const Icon(Icons.arrow_back_rounded),
           ),
-          const SizedBox(width: 2),
+          const SizedBox(width: Spacing.xs),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -264,8 +251,8 @@ class _StageModeScreenState extends State<StageModeScreen> {
                   s.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _StageColors.text,
+                  style: TextStyle(
+                    color: cs.onSurface,
                     fontSize: 20,
                     fontWeight: FontWeight.w800,
                   ),
@@ -274,40 +261,32 @@ class _StageModeScreenState extends State<StageModeScreen> {
                   facts,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _StageColors.muted,
+                  style: TextStyle(
+                    color: cs.onSurfaceVariant,
                     fontSize: 13,
+                    fontFeatures: Palette.tabular,
                   ),
                 ),
               ],
             ),
-          ),
-          ServiceLockButton(
-            key: const ValueKey('stage-lock'),
-            locked: s.locked,
-            onLock: widget.onLock,
-            onUnlockRequested: _onUnlockRequested,
-            size: 56,
-            iconSize: 30,
           ),
         ],
       ),
     );
   }
 
-  Widget _lockBanner() => Container(
+  Widget _lockBanner(ColorScheme cs) => Container(
     key: const ValueKey('stage-lock-banner'),
-    margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
     decoration: BoxDecoration(
-      color: _StageColors.accent.withValues(alpha: 0.16),
-      borderRadius: BorderRadius.circular(12),
-      border: Border.all(color: _StageColors.accent, width: 1.5),
+      color: cs.primaryContainer,
+      borderRadius: BorderRadius.circular(Radii.md),
     ),
     child: Row(
       children: [
-        const Icon(Icons.lock_rounded, color: _StageColors.accent, size: 22),
-        const SizedBox(width: 8),
+        Icon(Icons.lock_rounded, color: cs.onPrimaryContainer, size: 22),
+        const SizedBox(width: Spacing.sm),
         Expanded(
           child: Text(
             tr(
@@ -318,8 +297,8 @@ class _StageModeScreenState extends State<StageModeScreen> {
               '서비스 락 켜짐 · 허용: 섹션 점프·반복·패드·재생/일시정지 · '
                   '잠김: 나가기·마커 편집·삭제',
             ),
-            style: const TextStyle(
-              color: _StageColors.accent,
+            style: TextStyle(
+              color: cs.onPrimaryContainer,
               fontSize: 14,
               fontWeight: FontWeight.w700,
               height: 1.35,
@@ -330,8 +309,8 @@ class _StageModeScreenState extends State<StageModeScreen> {
     ),
   );
 
-  // ── NOW ───────────────────────────────────────────────────────
-  Widget _nowPanel(StageModeState s) {
+  // ── NOW (surfaceContainerHigh) ────────────────────────────────
+  Widget _nowPanel(StageModeState s, ColorScheme cs) {
     final snap = s.snapshot;
     final now = snap.now;
     final String label;
@@ -354,6 +333,7 @@ class _StageModeScreenState extends State<StageModeScreen> {
             '${snap.barsLeftInNow} bars left',
             '남은 ${snap.barsLeftInNow}마디',
           ),
+          cs,
         ),
       if (snap.beatInBar != null && snap.beatsInBar != null)
         _meta(
@@ -363,6 +343,7 @@ class _StageModeScreenState extends State<StageModeScreen> {
             'Beat ${snap.beatInBar} / ${snap.beatsInBar}',
             '${snap.beatInBar} / ${snap.beatsInBar}박',
           ),
+          cs,
         ),
       if (snap.toBoundaryBeats != null)
         _meta(
@@ -372,6 +353,7 @@ class _StageModeScreenState extends State<StageModeScreen> {
             '${_beatsText(snap.toBoundaryBeats!)} beats to next bar',
             '다음 마디까지 ${_beatsText(snap.toBoundaryBeats!)}박',
           ),
+          cs,
         ),
       if (snap.hasLoop)
         _meta(
@@ -381,58 +363,70 @@ class _StageModeScreenState extends State<StageModeScreen> {
             'Looping: ${snap.looping?.label ?? ''}',
             '반복 중: ${snap.looping?.label ?? ''}',
           ),
-          color: _StageColors.go,
+          cs,
+          color: DarkTokens.success,
         ),
     ];
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      key: const ValueKey('stage-now-panel'),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
       decoration: BoxDecoration(
-        color: _StageColors.panel,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: _StageColors.accent, width: 1.5),
+        color: cs.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(Radii.lg),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Text(
+              Text(
                 'NOW',
                 style: TextStyle(
-                  color: _StageColors.accent,
+                  color: cs.primary,
                   fontSize: 15,
                   fontWeight: FontWeight.w900,
                   letterSpacing: 1.6,
                 ),
               ),
-              const SizedBox(width: 12),
-              if (snap.currentBar != null)
-                Text(
-                  snap.totalBars != null
-                      ? tr(
-                          'Compás ${snap.currentBar} / ${snap.totalBars}',
-                          'Bar ${snap.currentBar} / ${snap.totalBars}',
-                          '마디 ${snap.currentBar} / ${snap.totalBars}',
-                        )
-                      : tr(
-                          'Compás ${snap.currentBar}',
-                          'Bar ${snap.currentBar}',
-                          '마디 ${snap.currentBar}',
+              const SizedBox(width: Spacing.sm),
+              Expanded(
+                child: snap.currentBar == null
+                    ? const SizedBox.shrink()
+                    : Align(
+                        alignment: Alignment.centerLeft,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            snap.totalBars != null
+                                ? tr(
+                                    'Compás ${snap.currentBar} / ${snap.totalBars}',
+                                    'Bar ${snap.currentBar} / ${snap.totalBars}',
+                                    '마디 ${snap.currentBar} / ${snap.totalBars}',
+                                  )
+                                : tr(
+                                    'Compás ${snap.currentBar}',
+                                    'Bar ${snap.currentBar}',
+                                    '마디 ${snap.currentBar}',
+                                  ),
+                            key: const ValueKey('stage-bar-count'),
+                            maxLines: 1,
+                            style: TextStyle(
+                              color: cs.onSurface,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              fontFeatures: Palette.tabular,
+                            ),
+                          ),
                         ),
-                  key: const ValueKey('stage-bar-count'),
-                  style: const TextStyle(
-                    color: _StageColors.text,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: Palette.tabular,
-                  ),
-                ),
-              const Spacer(),
-              if (snap.beatInBar != null && snap.beatsInBar != null)
-                _beatDots(snap.beatInBar!, snap.beatsInBar!),
+                      ),
+              ),
+              if (snap.beatInBar != null && snap.beatsInBar != null) ...[
+                const SizedBox(width: Spacing.sm),
+                _beatDots(snap.beatInBar!, snap.beatsInBar!, cs),
+              ],
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: Spacing.sm),
           Align(
             alignment: Alignment.centerLeft,
             child: FittedBox(
@@ -442,38 +436,39 @@ class _StageModeScreenState extends State<StageModeScreen> {
                 key: const ValueKey('stage-now-label'),
                 maxLines: 1,
                 style: TextStyle(
-                  color: _StageColors.text,
-                  fontSize: big ? 56 : 30,
+                  color: cs.onSurface,
+                  fontSize: big ? 64 : 32,
                   fontWeight: FontWeight.w900,
-                  height: 1.1,
+                  height: 1.05,
+                  letterSpacing: -0.5,
                 ),
               ),
             ),
           ),
           if (meta.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Wrap(spacing: 14, runSpacing: 4, children: meta),
+            const SizedBox(height: Spacing.md),
+            Wrap(spacing: Spacing.sm, runSpacing: Spacing.sm, children: meta),
           ],
         ],
       ),
     );
   }
 
-  Widget _beatDots(int beat, int beats) {
+  Widget _beatDots(int beat, int beats, ColorScheme cs) {
     final n = beats.clamp(1, 12);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         for (var k = 1; k <= n; k++) ...[
-          if (k > 1) const SizedBox(width: 4),
+          if (k > 1) const SizedBox(width: Spacing.xs),
           Container(
             width: k == 1 ? 14 : 10,
             height: k == 1 ? 14 : 10,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: k == beat
-                  ? _StageColors.accent
-                  : (k < beat ? _StageColors.muted : _StageColors.line),
+                  ? cs.primary
+                  : (k < beat ? cs.onSurfaceVariant : cs.outlineVariant),
             ),
           ),
         ],
@@ -481,20 +476,28 @@ class _StageModeScreenState extends State<StageModeScreen> {
     );
   }
 
-  Widget _meta(Key key, String text, {Color color = _StageColors.muted}) =>
-      Text(
-        text,
-        key: key,
-        style: TextStyle(
-          color: color,
-          fontSize: 16,
-          fontWeight: FontWeight.w700,
-          fontFeatures: Palette.tabular,
+  /// 마디·박 수치는 tabular 숫자로 고정 폭. 톤이 있는 작은 칩(surfaceContainerHighest).
+  Widget _meta(Key key, String text, ColorScheme cs, {Color? color}) =>
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(Radii.sm),
+        ),
+        child: Text(
+          text,
+          key: key,
+          style: TextStyle(
+            color: color ?? cs.onSurfaceVariant,
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            fontFeatures: Palette.tabular,
+          ),
         ),
       );
 
-  // ── NEXT ──────────────────────────────────────────────────────
-  Widget _nextPanel(StageModeState s) {
+  // ── NEXT (surfaceContainer; pendiente → primaryContainer badge) ─
+  Widget _nextPanel(StageModeState s, ColorScheme cs) {
     final snap = s.snapshot;
     final pending = snap.pending;
     final next = snap.next;
@@ -531,18 +534,13 @@ class _StageModeScreenState extends State<StageModeScreen> {
             )
           : tr('Última sección', 'Last section', '마지막 섹션');
     }
-    final accentColor = hasPending ? _StageColors.pending : _StageColors.muted;
+    final accentColor = hasPending ? cs.primary : cs.onSurfaceVariant;
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+      key: const ValueKey('stage-next-panel'),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
       decoration: BoxDecoration(
-        color: hasPending
-            ? _StageColors.pending.withValues(alpha: 0.12)
-            : _StageColors.panel,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: hasPending ? _StageColors.pending : _StageColors.line,
-          width: hasPending ? 2 : 1,
-        ),
+        color: hasPending ? cs.surfaceContainerHigh : cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(Radii.md),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -558,30 +556,31 @@ class _StageModeScreenState extends State<StageModeScreen> {
                   letterSpacing: 1.6,
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: Spacing.sm),
               if (hasPending)
                 Container(
                   key: const ValueKey('stage-pending-badge'),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
+                    horizontal: 12,
+                    vertical: 5,
                   ),
                   decoration: BoxDecoration(
-                    color: _StageColors.pending,
-                    borderRadius: BorderRadius.circular(999),
+                    color: cs.primaryContainer,
+                    borderRadius: BorderRadius.circular(Radii.full),
                   ),
                   child: Text(
                     tr('En el próximo compás', 'Next bar', '다음 마디에 실행'),
-                    style: const TextStyle(
-                      color: _StageColors.dark,
+                    style: TextStyle(
+                      color: cs.onPrimaryContainer,
                       fontSize: 14,
                       fontWeight: FontWeight.w900,
+                      fontFeatures: Palette.tabular,
                     ),
                   ),
                 ),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: Spacing.xs),
           Align(
             alignment: Alignment.centerLeft,
             child: FittedBox(
@@ -591,14 +590,15 @@ class _StageModeScreenState extends State<StageModeScreen> {
                 key: const ValueKey('stage-next-label'),
                 maxLines: 1,
                 style: TextStyle(
-                  color: hasPending ? _StageColors.pending : _StageColors.text,
-                  fontSize: 34,
+                  color: hasPending ? cs.primary : cs.onSurface,
+                  fontSize: 36,
                   fontWeight: FontWeight.w900,
+                  height: 1.1,
                 ),
               ),
             ),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: Spacing.xs),
           Text(
             detail,
             key: const ValueKey('stage-next-meta'),
@@ -606,7 +606,8 @@ class _StageModeScreenState extends State<StageModeScreen> {
               color: accentColor,
               fontSize: 15,
               fontWeight: FontWeight.w600,
-              height: 1.3,
+              height: 1.35,
+              fontFeatures: Palette.tabular,
             ),
           ),
         ],
@@ -615,7 +616,7 @@ class _StageModeScreenState extends State<StageModeScreen> {
   }
 
   // ── 원터치 섹션 점프 그리드 ────────────────────────────────────
-  Widget _jumpGrid(StageModeState s) {
+  Widget _jumpGrid(StageModeState s, ColorScheme cs) {
     final snap = s.snapshot;
     if (snap.markers.isEmpty) return const SizedBox.shrink();
     return GridView.builder(
@@ -624,33 +625,41 @@ class _StageModeScreenState extends State<StageModeScreen> {
       itemCount: snap.markers.length,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
-        mainAxisSpacing: 10,
-        crossAxisSpacing: 10,
-        childAspectRatio: 1.7,
+        mainAxisSpacing: Spacing.sm,
+        crossAxisSpacing: Spacing.sm,
+        childAspectRatio: 1.5,
       ),
-      itemBuilder: (context, i) => _jumpTile(s, i),
+      itemBuilder: (context, i) => _jumpTile(s, i, cs),
     );
   }
 
-  Widget _jumpTile(StageModeState s, int i) {
+  Widget _jumpTile(StageModeState s, int i, ColorScheme cs) {
     final snap = s.snapshot;
     final m = snap.markers[i];
     final isNow = i == snap.nowIndex;
     final isPending = i == snap.pendingIndex;
     final isLoop = i == snap.loopIndex;
-    final bg = isPending
-        ? _StageColors.pending
-        : isNow
-        ? _StageColors.accent.withValues(alpha: 0.22)
-        : _StageColors.panel2;
-    final edge = isPending
-        ? _StageColors.pending
-        : isNow
-        ? _StageColors.accent
-        : isLoop
-        ? _StageColors.go
-        : _StageColors.line;
-    final fg = isPending ? _StageColors.dark : _StageColors.text;
+    // Colores M3 por pares «container / on-container»: sin bordes.
+    final Color bg;
+    final Color fg;
+    final Color metaFg;
+    if (isPending) {
+      bg = cs.tertiaryContainer;
+      fg = cs.onTertiaryContainer;
+      metaFg = cs.onTertiaryContainer;
+    } else if (isNow) {
+      bg = cs.primaryContainer;
+      fg = cs.onPrimaryContainer;
+      metaFg = cs.onPrimaryContainer;
+    } else if (isLoop) {
+      bg = cs.surfaceContainerHighest;
+      fg = cs.onSurface;
+      metaFg = DarkTokens.success;
+    } else {
+      bg = cs.surfaceContainer;
+      fg = cs.onSurface;
+      metaFg = cs.onSurfaceVariant;
+    }
     final bar = m.startBar;
     final tags = <String>[
       if (isPending) tr('Reservado', 'Armed', '예약'),
@@ -667,8 +676,7 @@ class _StageModeScreenState extends State<StageModeScreen> {
     return Material(
       color: bg,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: edge, width: isNow || isPending ? 2 : 1),
+        borderRadius: BorderRadius.circular(Radii.md),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -678,114 +686,159 @@ class _StageModeScreenState extends State<StageModeScreen> {
           HapticFeedback.selectionClick();
           widget.onJump(i);
         },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              FittedBox(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: Sizes.minTouchTarget,
+            minWidth: Sizes.minTouchTarget,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Center(
+              child: FittedBox(
                 fit: BoxFit.scaleDown,
-                child: Text(
-                  m.label,
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: fg,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w900,
-                  ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      m.label,
+                      maxLines: 1,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      style: TextStyle(
+                        color: metaFg,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: Palette.tabular,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 2),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  meta,
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: isPending ? _StageColors.dark : _StageColors.muted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: Palette.tabular,
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
 
+  // ── 하단 엄지 존 (surfaceContainerLow) ────────────────────────
+  Widget _thumbZone(StageModeState s, ColorScheme cs) => Container(
+    key: const ValueKey('stage-thumb-zone'),
+    decoration: BoxDecoration(
+      color: cs.surfaceContainerLow,
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(Radii.lg)),
+    ),
+    padding: const EdgeInsets.fromLTRB(
+      Spacing.md,
+      Spacing.sm + Spacing.xs,
+      Spacing.md,
+      Spacing.sm + Spacing.xs,
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(child: _playButton(s, cs)),
+            const SizedBox(width: Spacing.sm + Spacing.xs),
+            ServiceLockButton(
+              key: const ValueKey('stage-lock'),
+              locked: s.locked,
+              onLock: widget.onLock,
+              onUnlockRequested: _onUnlockRequested,
+              size: 56,
+              iconSize: 28,
+            ),
+          ],
+        ),
+        const SizedBox(height: Spacing.sm),
+        _loopButton(s, cs),
+      ],
+    ),
+  );
+
   // ── 현재 섹션 반복 ────────────────────────────────────────────
-  Widget _loopButton(StageModeState s) {
+  Widget _loopButton(StageModeState s, ColorScheme cs) {
     final snap = s.snapshot;
     final on = snap.hasLoop;
     final canLoop = snap.nowIndex >= 0 || on;
     return SizedBox(
-      height: 64,
-      child: FilledButton.icon(
+      height: 56,
+      child: FilledButton(
         key: const ValueKey('stage-loop'),
         style: FilledButton.styleFrom(
-          backgroundColor: on ? _StageColors.go : _StageColors.panel2,
-          foregroundColor: on ? _StageColors.dark : _StageColors.text,
-          disabledBackgroundColor: _StageColors.panel,
-          disabledForegroundColor: _StageColors.line,
-          side: BorderSide(
-            color: on ? _StageColors.go : _StageColors.line,
-            width: 1.5,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: Spacing.md),
+          backgroundColor: on ? DarkTokens.success : cs.surfaceContainerHigh,
+          foregroundColor: on ? DarkTokens.onSuccess : cs.onSurface,
+          disabledBackgroundColor: cs.surfaceContainer,
+          disabledForegroundColor: cs.outline,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(Radii.md),
           ),
-          textStyle: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+          textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
         ),
         onPressed: canLoop ? widget.onToggleLoop : null,
-        icon: Icon(
-          on ? Icons.repeat_on_rounded : Icons.repeat_rounded,
-          size: 28,
-        ),
-        label: Text(
-          on
-              ? tr(
-                  'Quitar bucle · ${snap.looping?.label ?? ''}',
-                  'Stop loop · ${snap.looping?.label ?? ''}',
-                  '섹션 반복 끄기 · ${snap.looping?.label ?? ''}',
-                )
-              : tr('Repetir esta sección', 'Loop this section', '현재 섹션 반복'),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(on ? Icons.repeat_on_rounded : Icons.repeat_rounded, size: 24),
+            const SizedBox(width: Spacing.sm),
+            Flexible(
+              child: Text(
+                on
+                    ? tr(
+                        'Quitar bucle · ${snap.looping?.label ?? ''}',
+                        'Stop loop · ${snap.looping?.label ?? ''}',
+                        '섹션 반복 끄기 · ${snap.looping?.label ?? ''}',
+                      )
+                    : tr(
+                        'Repetir esta sección',
+                        'Loop this section',
+                        '현재 섹션 반복',
+                      ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
   // ── 패드 빠른 제어 ────────────────────────────────────────────
-  Widget _padPanel(StageModeState s) {
+  Widget _padPanel(StageModeState s, ColorScheme cs) {
     final pad = s.pad;
     return Material(
-      color: _StageColors.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: _StageColors.line, width: 1),
-      ),
+      color: cs.surfaceContainer,
+      borderRadius: BorderRadius.circular(Radii.md),
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 8, 8),
+        padding: const EdgeInsets.fromLTRB(
+          Spacing.md,
+          12,
+          Spacing.sm,
+          Spacing.sm,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               children: [
-                const Icon(
-                  Icons.waves_rounded,
-                  color: _StageColors.muted,
-                  size: 22,
-                ),
-                const SizedBox(width: 8),
+                Icon(Icons.waves_rounded, color: cs.onSurfaceVariant, size: 22),
+                const SizedBox(width: Spacing.sm),
                 Text(
                   tr('Pad', 'Pad', '패드'),
-                  style: const TextStyle(
-                    color: _StageColors.text,
+                  style: TextStyle(
+                    color: cs.onSurface,
                     fontSize: 18,
                     fontWeight: FontWeight.w800,
                   ),
@@ -798,11 +851,10 @@ class _StageModeScreenState extends State<StageModeScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: pad.sounding
-                          ? _StageColors.accent
-                          : _StageColors.muted,
+                      color: pad.sounding ? cs.primary : cs.onSurfaceVariant,
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
+                      fontFeatures: Palette.tabular,
                     ),
                   ),
                 ),
@@ -816,15 +868,15 @@ class _StageModeScreenState extends State<StageModeScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: Spacing.xs),
             Wrap(
-              spacing: 5,
-              runSpacing: 5,
+              spacing: Spacing.sm,
+              runSpacing: Spacing.sm,
               children: [
-                for (final k in PadKey.values) _padKey(k, pad.key == k),
+                for (final k in PadKey.values) _padKey(k, pad.key == k, cs),
               ],
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: Spacing.xs),
             SwitchListTile(
               key: const ValueKey('stage-pad-keep'),
               contentPadding: EdgeInsets.zero,
@@ -835,8 +887,8 @@ class _StageModeScreenState extends State<StageModeScreen> {
                   'Keep pad on stop',
                   '정지·멘트 시 패드 유지',
                 ),
-                style: const TextStyle(
-                  color: _StageColors.text,
+                style: TextStyle(
+                  color: cs.onSurface,
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
                 ),
@@ -850,20 +902,20 @@ class _StageModeScreenState extends State<StageModeScreen> {
     );
   }
 
-  Widget _padKey(PadKey k, bool selected) => SizedBox(
-    height: 44,
-    width: 44,
+  Widget _padKey(PadKey k, bool selected, ColorScheme cs) => SizedBox(
+    height: Sizes.minTouchTarget,
+    width: Sizes.minTouchTarget,
     child: OutlinedButton(
       key: ValueKey('stage-pad-key-${k.name}'),
       style: OutlinedButton.styleFrom(
         padding: EdgeInsets.zero,
-        backgroundColor: selected ? _StageColors.accent : _StageColors.panel2,
-        foregroundColor: selected ? _StageColors.dark : _StageColors.text,
-        side: BorderSide(
-          color: selected ? _StageColors.accent : _StageColors.line,
+        backgroundColor: selected ? cs.primary : cs.surfaceContainerHigh,
+        foregroundColor: selected ? cs.onPrimary : cs.onSurface,
+        side: BorderSide(color: selected ? cs.primary : cs.outlineVariant),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(Radii.sm),
         ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
       ),
       onPressed: () {
         HapticFeedback.selectionClick();
@@ -874,24 +926,24 @@ class _StageModeScreenState extends State<StageModeScreen> {
   );
 
   // ── 재생/일시정지 ─────────────────────────────────────────────
-  Widget _playButton(StageModeState s) {
+  Widget _playButton(StageModeState s, ColorScheme cs) {
     final playing = s.snapshot.playing;
     return SizedBox(
-      height: 72,
+      height: 64,
       child: FilledButton.icon(
         key: const ValueKey('stage-play'),
         style: FilledButton.styleFrom(
-          backgroundColor: _StageColors.text,
-          foregroundColor: _StageColors.dark,
+          backgroundColor: cs.primary,
+          foregroundColor: cs.onPrimary,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(Radii.md),
           ),
-          textStyle: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900),
+          textStyle: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
         ),
         onPressed: widget.onPlayPause,
         icon: Icon(
           playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-          size: 38,
+          size: 34,
         ),
         label: Text(
           playing
