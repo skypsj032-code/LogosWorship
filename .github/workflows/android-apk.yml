@@ -1,0 +1,149 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_worship_pad:
+        description: "Compile Worship Pad C++ engine (OPENSTEMS_ENABLE_WORSHIP_PAD)"
+        required: false
+        type: boolean
+        default: true
+      use_signalsmith_stretch:
+        description: "Use signalsmith-stretch instead of SoundTouch (USE_SIGNALSMITH_STRETCH)"
+        required: false
+        type: boolean
+        default: false
+      build_tests:
+        description: "Build native C++ unit tests (not executed on runner)"
+        required: false
+        type: boolean
+        default: false
+      abi:
+        description: "Android ABI to build"
+        required: false
+        type: choice
+        options:
+          - arm64-v8a
+          - x86_64
+        default: arm64-v8a
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NDK_VERSION: "28.2.13676358"
+      CMAKE_VERSION: "3.22.1"
+      ANDROID_API: "26"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: 3.47.7
+          channel: stable
+          cache: true
+
+      - name: Install Android NDK and CMake
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;${NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+          echo "ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$SDK/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "CMAKE_BIN=$SDK/cmake/${CMAKE_VERSION}/bin" >> "$GITHUB_ENV"
+
+      - name: Cache engine third_party downloads
+        id: cache-third-party
+        uses: actions/cache@v4
+        with:
+          path: engine/third_party
+          key: engine-third-party-${{ hashFiles('engine/tools/fetch_*.sh', 'engine/tools/patches/**') }}
+
+      - name: Fetch native engine dependencies
+        run: |
+          if [ ! -f "engine/third_party/ort-android/jni/${{ inputs.abi || 'arm64-v8a' }}/libonnxruntime.so" ]; then
+            bash engine/tools/fetch_ort.sh
+          fi
+          if [ "${{ inputs.use_signalsmith_stretch }}" != "true" ] && [ ! -f "engine/third_party/soundtouch/include/SoundTouch.h" ]; then
+            bash engine/tools/fetch_soundtouch.sh
+          fi
+          if [ ! -f "engine/third_party/nnls-chroma/Chordino.cpp" ]; then
+            bash engine/tools/fetch_chordino.sh
+          fi
+          if [ ! -f "engine/third_party/whisper.cpp/include/whisper.h" ]; then
+            bash engine/tools/fetch_whisper.sh
+          fi
+
+      - name: Configure and build libopenstems.so
+        run: |
+          ABI="${{ inputs.abi || 'arm64-v8a' }}"
+          PAD_FLAG="ON"
+          if [ "${{ inputs.enable_worship_pad }}" = "false" ]; then
+            PAD_FLAG="OFF"
+          fi
+          STRETCH_FLAG="OFF"
+          if [ "${{ inputs.use_signalsmith_stretch }}" = "true" ]; then
+            STRETCH_FLAG="ON"
+          fi
+          TESTS_FLAG="OFF"
+          if [ "${{ inputs.build_tests }}" = "true" ]; then
+            TESTS_FLAG="ON"
+          fi
+
+          B="engine/build-android-${ABI}"
+          "$CMAKE_BIN/cmake" -S engine -B "$B" -G Ninja \
+            -DCMAKE_MAKE_PROGRAM="$CMAKE_BIN/ninja" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="$ABI" \
+            -DANDROID_PLATFORM="android-${ANDROID_API}" \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSTEMS_BUILD_TESTS="$TESTS_FLAG" \
+            -DOPENSTEMS_ENABLE_WORSHIP_PAD="$PAD_FLAG" \
+            -DUSE_SIGNALSMITH_STRETCH="$STRETCH_FLAG"
+          "$CMAKE_BIN/cmake" --build "$B" --parallel
+          "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+            --strip-unneeded "$B/libopenstems.so"
+          ls -lh "$B/libopenstems.so"
+
+      - name: Copy jniLibs into Flutter app
+        run: |
+          ABI="${{ inputs.abi || 'arm64-v8a' }}"
+          bash engine/tools/copy_jnilibs.sh "$ABI"
+          ls -lh "app/android/app/src/main/jniLibs/${ABI}/"
+
+      - name: Flutter pub get and build APK (release, debug-signed)
+        working-directory: app
+        run: |
+          ABI="${{ inputs.abi || 'arm64-v8a' }}"
+          if [ "$ABI" = "arm64-v8a" ]; then
+            TARGET_PLATFORM="android-arm64"
+          else
+            TARGET_PLATFORM="android-x64"
+          fi
+          flutter pub get
+          flutter build apk --release --target-platform "$TARGET_PLATFORM"
+          ls -lh build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LogosWorship-${{ inputs.abi || 'arm64-v8a' }}-pad-${{ inputs.enable_worship_pad }}-stretch-${{ inputs.use_signalsmith_stretch }}
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
