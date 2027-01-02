@@ -29,6 +29,7 @@ const songDataFiles = {
   'chords.json',
   'beats.json',
   'lyrics.json',
+  'lyrics.lrc', // 사용자 가사(.lrc 호환)
   'lyrics.heard.json',
   'meter_marks.json',
   'sections.json',

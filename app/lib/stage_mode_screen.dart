@@ -27,10 +27,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'engine/section_markers.dart';
 import 'engine/section_queue.dart';
+import 'engine/lyrics.dart';
 import 'engine/track_kind.dart';
 import 'engine/worship_pad.dart';
 import 'ui/palette.dart';
+import 'ui/section_guide.dart';
 import 'ui/service_lock_button.dart';
 import 'ui/theme.dart';
 import 'ui/track_kind_badge.dart';
@@ -44,6 +47,9 @@ class StageModeState {
     required this.locked,
     this.tempoPct = 100,
     this.kind = TrackKind.unknown,
+    this.lyrics,
+    this.posSec = 0,
+    this.pairKind,
   });
 
   /// 곡 제목.
@@ -64,6 +70,15 @@ class StageModeState {
   /// MR(반주) / AR(원곡). NOW·NEXT 카드의 작은 배지로 보여 준다.
   final TrackKind kind;
 
+  /// 이 곡의 가사 (없으면 null). NOW/NEXT 아래에 현재 줄·다음 줄을 보여 준다.
+  final Lyrics? lyrics;
+
+  /// 지금 재생 위치(초). 가사의 현재 줄을 고르는 데 쓴다.
+  final double posSec;
+
+  /// AR/MR 짝이 연결돼 있으면 짝 곡의 유형 (버튼 한 번으로 전환).
+  final TrackKind? pairKind;
+
   @override
   bool operator ==(Object other) =>
       other is StageModeState &&
@@ -72,10 +87,23 @@ class StageModeState {
       other.pad == pad &&
       other.locked == locked &&
       other.tempoPct == tempoPct &&
-      other.kind == kind;
+      other.kind == kind &&
+      other.lyrics == lyrics &&
+      other.posSec == posSec &&
+      other.pairKind == pairKind;
 
   @override
-  int get hashCode => Object.hash(title, snapshot, pad, locked, tempoPct, kind);
+  int get hashCode => Object.hash(
+    title,
+    snapshot,
+    pad,
+    locked,
+    tempoPct,
+    kind,
+    lyrics,
+    posSec,
+    pairKind,
+  );
 }
 
 /// 패드 상태를 한 줄로: 꺼짐 · C 키 재생 중 · G 키 유지 중 · G 키로 전환 중… · 4초 페이드아웃 중.
@@ -114,6 +142,7 @@ class StageModeScreen extends StatefulWidget {
     required this.onPadKeep,
     required this.onLock,
     required this.onUnlock,
+    this.onSwitchPair,
   });
 
   /// 부모가 들고 있는 최신 상태. 바뀔 때마다 화면이 다시 그려진다.
@@ -135,6 +164,9 @@ class StageModeScreen extends StatefulWidget {
   /// 서비스 락 켜기 / 해제 확인 뒤.
   final VoidCallback onLock;
   final VoidCallback onUnlock;
+
+  /// AR/MR 짝이 있을 때: 버튼 한 번으로 짝 곡으로 전환.
+  final VoidCallback? onSwitchPair;
 
   @override
   State<StageModeScreen> createState() => _StageModeScreenState();
@@ -212,6 +244,10 @@ class _StageModeScreenState extends State<StageModeScreen> {
                             _nowPanel(s, cs),
                             const SizedBox(height: Spacing.sm),
                             _nextPanel(s, cs),
+                            if (s.lyrics != null && !s.lyrics!.isEmpty) ...[
+                              const SizedBox(height: Spacing.md),
+                              _lyricsPanel(s, cs),
+                            ],
                             const SizedBox(height: Spacing.md),
                             _jumpGrid(s, cs),
                             const SizedBox(height: Spacing.md),
@@ -276,6 +312,42 @@ class _StageModeScreenState extends State<StageModeScreen> {
                 ),
               ],
             ),
+          ),
+          if (s.pairKind != null && widget.onSwitchPair != null) ...[
+            const SizedBox(width: Spacing.xs),
+            Tooltip(
+              message: tr(
+                'Cambiar a ${s.pairKind!.label}',
+                'Switch to ${s.pairKind!.label}',
+                '${s.pairKind!.label}(으)로 전환',
+              ),
+              child: OutlinedButton.icon(
+                key: const ValueKey('stage-pair-switch'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(
+                    Sizes.minTouchTarget,
+                    Sizes.minTouchTarget,
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  foregroundColor: cs.onSurface,
+                  side: BorderSide(color: cs.outlineVariant),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(Radii.sm),
+                  ),
+                ),
+                onPressed: widget.onSwitchPair,
+                icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                label: Text(
+                  s.pairKind!.badge,
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+          ],
+          // 섹션 구분 «?» 가이드 (48 dp).
+          SectionGuideButton(
+            iconKey: const ValueKey('stage-section-guide'),
+            color: cs.onSurfaceVariant,
           ),
         ],
       ),
@@ -643,6 +715,150 @@ class _StageModeScreenState extends State<StageModeScreen> {
       ),
     );
   }
+
+  // ── 가사 (NOW/NEXT 아래) ───────────────────────────────────────
+  // 타임스탬프(줄별 시간·Whisper)가 있으면 현재 줄을 크게, 다음 줄을 그 아래 작게.
+  // 시간이 없는 일반 .txt 가사는 스크롤되는 깔끔한 목록으로 보여 준다.
+  Widget _lyricsPanel(StageModeState s, ColorScheme cs) {
+    final lyr = s.lyrics!;
+    final timed = lyr.hasTiming;
+    final at = timed ? lyr.linesNowNext(s.posSec) : (now: -1, next: -1);
+    final nowLine = timed && at.now >= 0 ? lyr.lines[at.now] : null;
+    final nextLine = timed && at.next >= 0 ? lyr.lines[at.next] : null;
+    return Container(
+      key: const ValueKey('stage-lyrics-panel'),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(Radii.md),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.lyrics_outlined, size: 18, color: cs.onSurfaceVariant),
+              const SizedBox(width: Spacing.sm),
+              Text(
+                tr('Letra', 'Lyrics', '가사'),
+                style: TextStyle(
+                  color: cs.onSurfaceVariant,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.6,
+                ),
+              ),
+              const Spacer(),
+              if (nowLine?.section != null) _sectionPill(nowLine!.section!, cs),
+            ],
+          ),
+          const SizedBox(height: Spacing.sm),
+          if (timed) ...[
+            if (nowLine != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    nowLine.text,
+                    key: const ValueKey('stage-lyric-now'),
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: cs.primary,
+                      fontSize: 34,
+                      fontWeight: FontWeight.w900,
+                      height: 1.15,
+                    ),
+                  ),
+                ),
+              )
+            else
+              Text(
+                tr('Aún no empieza', 'Not started yet', '아직 시작 전'),
+                key: const ValueKey('stage-lyric-now'),
+                style: TextStyle(
+                  color: cs.onSurfaceVariant,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            if (nextLine != null) ...[
+              const SizedBox(height: Spacing.sm),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    nextLine.text,
+                    key: const ValueKey('stage-lyric-next'),
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: cs.onSurfaceVariant,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ] else
+            SizedBox(
+              height: 180,
+              child: ListView.separated(
+                key: const ValueKey('stage-lyric-list'),
+                itemCount: lyr.lines.length,
+                separatorBuilder: (_, _) => const SizedBox(height: Spacing.xs),
+                itemBuilder: (context, i) {
+                  final l = lyr.lines[i];
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (l.section != null) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: _sectionPill(l.section!, cs),
+                        ),
+                        const SizedBox(width: Spacing.sm),
+                      ],
+                      Expanded(
+                        child: Text(
+                          l.text,
+                          style: TextStyle(
+                            color: cs.onSurface,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionPill(SectionType type, ColorScheme cs) => Container(
+    key: const ValueKey('stage-lyric-tag'),
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+    decoration: BoxDecoration(
+      color: cs.primaryContainer,
+      borderRadius: BorderRadius.circular(Radii.full),
+    ),
+    child: Text(
+      type.label,
+      maxLines: 1,
+      style: TextStyle(
+        color: cs.onPrimaryContainer,
+        fontSize: 13,
+        fontWeight: FontWeight.w900,
+      ),
+    ),
+  );
 
   // ── 원터치 섹션 점프 그리드 ────────────────────────────────────
   Widget _jumpGrid(StageModeState s, ColorScheme cs) {

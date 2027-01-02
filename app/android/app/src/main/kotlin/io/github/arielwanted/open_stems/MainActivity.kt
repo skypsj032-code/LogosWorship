@@ -32,6 +32,8 @@ import java.util.concurrent.Executors
  *  - createDocument/copyToUri/deleteDocument: «guardar como» de la mezcla, sin permisos.
  *  - exportFiles: copia varios archivos a la carpeta que elija el usuario.
  *  - pickFolder/copyFromUri: abrir una canción ya separada que esté en una carpeta.
+ *  - pickLyrics: selector de texto (cancelable); lee el .txt o .lrc elegido y devuelve
+ *    {name, text}.
  *
  * Y el canal "open_stems/background": servicio en primer plano y notificaciones
  * (BackgroundTaskService). Flutter manda el estado y recibe las acciones «cancel» y «pause».
@@ -40,6 +42,7 @@ class MainActivity : FlutterActivity() {
     private var pending: MethodChannel.Result? = null
     private var pendingExport: MethodChannel.Result? = null
     private var pendingFolder: MethodChannel.Result? = null
+    private var pendingLyrics: MethodChannel.Result? = null
     private var pendingPermission: MethodChannel.Result? = null
     private var exportList: List<Map<String, String>> = emptyList()
     private val io = Executors.newSingleThreadExecutor()
@@ -70,6 +73,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "pickAudio" -> pickAudio(result)
+                    "pickLyrics" -> pickLyrics(result)
                     "info" -> result.success(info())
                     "pickFolder" -> pickFolder(result)
                     "copyFromUri" ->
@@ -270,6 +274,28 @@ class MainActivity : FlutterActivity() {
         startActivityForResult(intent, PICK_AUDIO)
     }
 
+    private fun pickLyrics(result: MethodChannel.Result) {
+        if (pendingLyrics != null) {
+            result.error("busy", "ya hay un selector abierto", null)
+            return
+        }
+        pendingLyrics = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("text/*", "text/plain", "application/octet-stream", "application/x-subrip"),
+            )
+        }
+        try {
+            startActivityForResult(intent, PICK_LYRICS)
+        } catch (e: android.content.ActivityNotFoundException) {
+            pendingLyrics = null
+            result.error("lyrics", "no hay selector de archivos", null)
+        }
+    }
+
     private fun pickFolder(result: MethodChannel.Result) {
         if (pendingFolder != null) {
             result.error("busy", "ya hay un selector abierto", null)
@@ -456,6 +482,41 @@ class MainActivity : FlutterActivity() {
             else listFolder(tree, result)
             return
         }
+        if (requestCode == PICK_LYRICS) {
+            val result = pendingLyrics ?: return
+            pendingLyrics = null
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) {
+                result.success(null)
+                return
+            }
+            io.execute {
+                try {
+                    var name = "letras.txt"
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst() && !it.isNull(0)) name = it.getString(0)
+                    }
+                    val text = contentResolver.openInputStream(uri).use { input ->
+                        requireNotNull(input) { "no se pudo abrir el archivo" }
+                        val out = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(chunk)
+                            if (n < 0) break
+                            total += n
+                            if (total > 2 * 1024 * 1024) throw IllegalStateException("archivo demasiado grande")
+                            out.write(chunk, 0, n)
+                        }
+                        String(out.toByteArray(), Charsets.UTF_8)
+                    }
+                    main.post { result.success(mapOf("name" to name, "text" to text)) }
+                } catch (e: Exception) {
+                    main.post { result.error("lyrics", e.message ?: "no se pudo leer el archivo", null) }
+                }
+            }
+            return
+        }
         if (requestCode != PICK_AUDIO) return
         val result = pending ?: return
         pending = null
@@ -495,6 +556,7 @@ class MainActivity : FlutterActivity() {
         private const val PICK_TREE = 4244
         private const val PICK_FOLDER = 4245
         private const val REQUEST_NOTIFICATIONS = 4246
+        private const val PICK_LYRICS = 4247
         private const val WAV_MIME = "audio/x-wav"
     }
 }

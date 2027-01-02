@@ -129,13 +129,21 @@ class TrackKindStore {
   }
 
   /// Guarda la elección del usuario. Devuelve false si no se pudo escribir.
+  /// Conserva otras claves de `song.json` (p. ej. `pair` de la pareja AR/MR).
   static bool save(String stemsDir, TrackKind kind) {
     if (kind == TrackKind.unknown) return false;
     try {
       final dir = Directory(stemsDir);
       if (!dir.existsSync()) return false;
-      file(stemsDir)
-          .writeAsStringSync(jsonEncode({'kind': kind.id}), flush: true);
+      final map = <String, Object?>{};
+      try {
+        final j = jsonDecode(file(stemsDir).readAsStringSync());
+        if (j is Map) map.addAll(j.cast<String, Object?>());
+      } on Object {
+        // sin archivo o dañado: solo queda el tipo
+      }
+      map['kind'] = kind.id;
+      file(stemsDir).writeAsStringSync(jsonEncode(map), flush: true);
       return true;
     } on FileSystemException {
       return false;
